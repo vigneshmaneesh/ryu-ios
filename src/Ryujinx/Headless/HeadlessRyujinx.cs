@@ -17,9 +17,17 @@ using Ryujinx.Graphics.Gpu;
 using Ryujinx.Graphics.Gpu.Shader;
 using Ryujinx.Graphics.Vulkan.MoltenVK;
 using Ryujinx.HLE;
-using Ryujinx.HLE.FileSystem;
 using Ryujinx.HLE.HOS;
-using Ryujinx.HLE.HOS.Services.Account.Acc;
+using Ryujinx.Horizon.Common;
+using Ryujinx.Horizon.Sdk.Account.Impl;
+using Ryujinx.Horizon.Sdk.Account.Types;
+using Ryujinx.Horizon.Sdk.Am;
+using Ryujinx.Horizon.Sdk.Fssrv.Impl;
+using Ryujinx.Horizon.Sdk.Ncm.Impl;
+using Ryujinx.Horizon.Sdk.Ncm.Types;
+using Ryujinx.Horizon.Services.Account;
+using Ryujinx.Horizon.Services.AppletManager;
+using Ryujinx.Horizon.Services.Ncm;
 using Ryujinx.Input;
 using Ryujinx.Input.HLE;
 using Ryujinx.Input.SDL3;
@@ -36,12 +44,7 @@ namespace Ryujinx.Headless
     public partial class HeadlessRyujinx
     {
         private static VirtualFileSystem _virtualFileSystem;
-        private static ContentManager _contentManager;
-        private static AccountManager _accountManager;
-        private static LibHacHorizonManager _libHacHorizonManager;
-        private static UserChannelPersistence _userChannelPersistence;
         private static InputManager _inputManager;
-        private static Switch _emulationContext;
         private static WindowBase _window;
         private static WindowsMultimediaTimerResolution _windowsMultimediaTimerResolution;
         private static List<InputConfig> _inputConfiguration = [];
@@ -55,7 +58,10 @@ namespace Ryujinx.Headless
             // Make process DPI aware for proper window sizing on high-res screens.
             ForceDpiAware.Windows();
 
-            Console.Title = $"HeadlessRyujinx Console {Program.Version}";
+            if (!OperatingSystem.IsIOS()) 
+            {
+                Console.Title = $"HeadlessRyujinx Console {Program.Version}";
+            }
 
             if (OperatingSystem.IsMacOS() || OperatingSystem.IsLinux())
             {
@@ -169,28 +175,23 @@ namespace Ryujinx.Headless
             if (!option.DisableMainInputConfig)
                 option.InheritMainConfigInput(originalArgs, ConfigurationState.Instance);
 
-            _virtualFileSystem = VirtualFileSystem.CreateInstance();
-            _libHacHorizonManager = new LibHacHorizonManager();
+            _virtualFileSystem = VirtualFileSystem.CreateInstance(new ModLoader());
+            LibHacHorizonManager.Initialize(_virtualFileSystem);
 
-            _libHacHorizonManager.InitializeFsServer(_virtualFileSystem);
-            _libHacHorizonManager.InitializeArpServer();
-            _libHacHorizonManager.InitializeBcatServer();
-            _libHacHorizonManager.InitializeSystemClients();
-
-            _contentManager = new ContentManager(_virtualFileSystem);
-            _accountManager = new AccountManager(_libHacHorizonManager.RyujinxClient, option.UserProfile);
-            _userChannelPersistence = new UserChannelPersistence();
+            NcmService.InitContentManager(_virtualFileSystem);
+            AccountService.AccountManager = new AccountManager(LibHacHorizonManager.RyujinxClient, option.UserProfile);
+            AmService.UserChannelPersistence = new UserChannelPersistence();
 
             _inputManager = new InputManager(new SDL3KeyboardDriver(), new SDL3GamepadDriver());
 
             GraphicsConfig.EnableShaderCache = !option.DisableShaderCache;
 
-            if (OperatingSystem.IsMacOS())
+            if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 if (option.GraphicsBackend == GraphicsBackend.OpenGl)
                 {
                     option.GraphicsBackend = GraphicsBackend.Vulkan;
-                    Logger.Warning?.Print(LogClass.Application, "OpenGL is not supported on macOS, switching to Vulkan!");
+                    Logger.Warning?.Print(LogClass.Application, "OpenGL is not supported on Apple Platforms, switching to Vulkan!");
                 }
             }
 
@@ -254,6 +255,7 @@ namespace Ryujinx.Headless
             Logger.SetEnable(LogLevel.Trace, option.LoggingEnableTrace);
             Logger.SetEnable(LogLevel.Guest, !option.LoggingDisableGuest);
             Logger.SetEnable(LogLevel.AccessLog, option.LoggingEnableFsAccessLog);
+            Logger.SetEnable(LogLevel.NetLog, option.LoggingEnableFsAccessLog);
 
             if (!option.DisableFileLog)
             {
@@ -296,12 +298,12 @@ namespace Ryujinx.Headless
             {
                 LoadApplication(option);
 
-                if (_userChannelPersistence.PreviousIndex == -1 || !_userChannelPersistence.ShouldRestart)
+                if (AmService.UserChannelPersistence.PreviousIndex == -1 || !AmService.UserChannelPersistence.ShouldRestart)
                 {
                     break;
                 }
 
-                _userChannelPersistence.ShouldRestart = false;
+                AmService.UserChannelPersistence.ShouldRestart = false;
             }
 
             try
@@ -331,14 +333,14 @@ namespace Ryujinx.Headless
 
         private static void SetupProgressHandler()
         {
-            if (_emulationContext.Processes.ActiveApplication.DiskCacheLoadState != null)
+            if (Switch.Current.Processes.ActiveApplication.DiskCacheLoadState != null)
             {
-                _emulationContext.Processes.ActiveApplication.DiskCacheLoadState.StateChanged -= ProgressHandler;
-                _emulationContext.Processes.ActiveApplication.DiskCacheLoadState.StateChanged += ProgressHandler;
+                Switch.Current.Processes.ActiveApplication.DiskCacheLoadState.StateChanged -= ProgressHandler;
+                Switch.Current.Processes.ActiveApplication.DiskCacheLoadState.StateChanged += ProgressHandler;
             }
 
-            _emulationContext.Gpu.ShaderCacheStateChanged -= ProgressHandler;
-            _emulationContext.Gpu.ShaderCacheStateChanged += ProgressHandler;
+            Switch.Current.Gpu.ShaderCacheStateChanged -= ProgressHandler;
+            Switch.Current.Gpu.ShaderCacheStateChanged += ProgressHandler;
         }
 
         private static void ProgressHandler<T>(T state, int current, int total) where T : Enum
@@ -371,11 +373,11 @@ namespace Ryujinx.Headless
 
             DisplaySleep.Prevent();
 
-            _window.Initialize(_emulationContext, _inputConfiguration, _enableKeyboard, _enableMouse);
+            _window.Initialize(_inputConfiguration, _enableKeyboard, _enableMouse);
 
             _window.Execute();
 
-            _emulationContext.Dispose();
+            Switch.Current.Dispose();
             _window.Dispose();
 
             if (OperatingSystem.IsWindows())
@@ -405,9 +407,9 @@ namespace Ryujinx.Headless
             _window.ScalingFilter = options.ScalingFilter;
             _window.ScalingFilterLevel = options.ScalingFilterLevel;
 
-            _emulationContext = InitializeEmulationContext(window, renderer, options);
-
-            SystemVersion firmwareVersion = _contentManager.GetCurrentFirmwareVersion();
+            InitializeEmulationContext(window, renderer, options);
+            
+            SystemVersion firmwareVersion = NcmService.ContentManager.GetCurrentFirmwareVersion();
 
             Logger.Notice.Print(LogClass.Application, $"Using Firmware Version: {firmwareVersion?.VersionString}");
 
@@ -424,9 +426,9 @@ namespace Ryujinx.Headless
                 {
                     Logger.Info?.Print(LogClass.Application, "Loading as cart with RomFS.");
 
-                    if (!_emulationContext.LoadCart(path, romFsFiles[0]))
+                    if (!Switch.Current.LoadCart(path, romFsFiles[0]))
                     {
-                        _emulationContext.Dispose();
+                        Switch.Current.Dispose();
 
                         return false;
                     }
@@ -435,9 +437,9 @@ namespace Ryujinx.Headless
                 {
                     Logger.Info?.Print(LogClass.Application, "Loading as cart WITHOUT RomFS.");
 
-                    if (!_emulationContext.LoadCart(path))
+                    if (!Switch.Current.LoadCart(path))
                     {
-                        _emulationContext.Dispose();
+                        Switch.Current.Dispose();
 
                         return false;
                     }
@@ -450,9 +452,9 @@ namespace Ryujinx.Headless
                     case ".xci":
                         Logger.Info?.Print(LogClass.Application, "Loading as XCI.");
 
-                        if (!_emulationContext.LoadXci(path))
+                        if (!Switch.Current.LoadXci(path))
                         {
-                            _emulationContext.Dispose();
+                            Switch.Current.Dispose();
 
                             return false;
                         }
@@ -461,9 +463,9 @@ namespace Ryujinx.Headless
                     case ".nca":
                         Logger.Info?.Print(LogClass.Application, "Loading as NCA.");
 
-                        if (!_emulationContext.LoadNca(path))
+                        if (!Switch.Current.LoadNca(path))
                         {
-                            _emulationContext.Dispose();
+                            Switch.Current.Dispose();
 
                             return false;
                         }
@@ -473,9 +475,9 @@ namespace Ryujinx.Headless
                     case ".pfs0":
                         Logger.Info?.Print(LogClass.Application, "Loading as NSP.");
 
-                        if (!_emulationContext.LoadNsp(path))
+                        if (!Switch.Current.LoadNsp(path))
                         {
-                            _emulationContext.Dispose();
+                            Switch.Current.Dispose();
 
                             return false;
                         }
@@ -485,9 +487,9 @@ namespace Ryujinx.Headless
                         Logger.Info?.Print(LogClass.Application, "Loading as Homebrew.");
                         try
                         {
-                            if (!_emulationContext.LoadProgram(path))
+                            if (!Switch.Current.LoadProgram(path))
                             {
-                                _emulationContext.Dispose();
+                                Switch.Current.Dispose();
 
                                 return false;
                             }
@@ -496,7 +498,7 @@ namespace Ryujinx.Headless
                         {
                             Logger.Error?.Print(LogClass.Application, "The specified file is not supported by Ryujinx.");
 
-                            _emulationContext.Dispose();
+                            Switch.Current.Dispose();
 
                             return false;
                         }
@@ -508,7 +510,7 @@ namespace Ryujinx.Headless
             {
                 Logger.Warning?.Print(LogClass.Application, $"Couldn't load '{options.InputPath}'. Please specify a valid XCI/NCA/NSP/PFS0/NRO file.");
 
-                _emulationContext.Dispose();
+                Switch.Current.Dispose();
 
                 return false;
             }

@@ -1,11 +1,12 @@
 using Ryujinx.Common;
 using Ryujinx.Common.Configuration.Hid;
 using Ryujinx.Common.Logging;
-using Ryujinx.HLE.HOS.Applets.SoftwareKeyboard;
-using Ryujinx.HLE.HOS.Services.Am.AppletAE;
-using Ryujinx.HLE.HOS.Services.Hid.Types.SharedMemory.Npad;
 using Ryujinx.HLE.UI;
 using Ryujinx.HLE.UI.Input;
+using Ryujinx.Horizon.Results;
+using Ryujinx.Horizon.Sdk.Am.Types;
+using Ryujinx.Horizon.Sdk.Hid.Types.SharedMemory.Npad;
+using Ryujinx.Horizon.Sdk.HosBinder.Types;
 using Ryujinx.Memory;
 using System;
 using System.Diagnostics;
@@ -16,7 +17,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-namespace Ryujinx.HLE.HOS.Applets
+namespace Ryujinx.HLE.HOS.Applets.SoftwareKeyboard
 {
     internal class SoftwareKeyboardApplet : IApplet
     {
@@ -28,8 +29,6 @@ namespace Ryujinx.HLE.HOS.Applets
         private const int MaxUiTextSize = 100;
 
         private const Key CycleInputModesKey = Key.F6;
-
-        private readonly Switch _device;
 
         private SoftwareKeyboardState _foregroundState = SoftwareKeyboardState.Uninitialized;
         private volatile InlineKeyboardState _backgroundState = InlineKeyboardState.Uninitialized;
@@ -67,12 +66,7 @@ namespace Ryujinx.HLE.HOS.Applets
 
         public event EventHandler AppletStateChanged;
 
-        public SoftwareKeyboardApplet(Horizon system)
-        {
-            _device = system.Device;
-        }
-
-        public ResultCode Start(AppletSession normalSession, AppletSession interactiveSession)
+        public Result Start(AppletSession normalSession, AppletSession interactiveSession)
         {
             lock (_lock)
             {
@@ -93,25 +87,25 @@ namespace Ryujinx.HLE.HOS.Applets
                     _keyboardBackgroundInitialize = MemoryMarshal.Read<SoftwareKeyboardInitialize>(keyboardConfig);
                     _backgroundState = InlineKeyboardState.Uninitialized;
 
-                    if (_device.UIHandler == null)
+                    if (Switch.Current.UIHandler == null)
                     {
                         Logger.Error?.Print(LogClass.ServiceAm, "GUI Handler is not set, software keyboard applet will not work properly");
                     }
                     else
                     {
                         // Create a text handler that converts keyboard strokes to strings.
-                        _dynamicTextInputHandler = _device.UIHandler.CreateDynamicTextInputHandler();
+                        _dynamicTextInputHandler = Switch.Current.UIHandler.CreateDynamicTextInputHandler();
                         _dynamicTextInputHandler.TextChangedEvent += HandleTextChangedEvent;
                         _dynamicTextInputHandler.KeyPressedEvent += HandleKeyPressedEvent;
 
-                        _npads = new NpadReader(_device);
+                        _npads = new NpadReader();
                         _npads.NpadButtonDownEvent += HandleNpadButtonDownEvent;
                         _npads.NpadButtonUpEvent += HandleNpadButtonUpEvent;
 
-                        _keyboardRenderer = new SoftwareKeyboardRenderer(_device.UIHandler.HostUITheme);
+                        _keyboardRenderer = new SoftwareKeyboardRenderer(Switch.Current.UIHandler.HostUITheme);
                     }
 
-                    return ResultCode.Success;
+                    return Result.Success;
                 }
                 else
                 {
@@ -140,7 +134,7 @@ namespace Ryujinx.HLE.HOS.Applets
 
                     ExecuteForegroundKeyboard();
 
-                    return ResultCode.Success;
+                    return Result.Success;
                 }
             }
         }
@@ -175,6 +169,15 @@ namespace Ryujinx.HLE.HOS.Applets
 
             return _keyboardRenderer?.DrawTo(destination, position) ?? false;
         }
+        
+        public bool DrawTo(RenderingSurfaceInfo surfaceInfo, Span<byte> destination)
+        {
+            _npads?.Update();
+
+            _keyboardRenderer?.SetSurfaceInfo(surfaceInfo);
+
+            return _keyboardRenderer?.DrawTo(destination) ?? false;
+        }
 
         private void ExecuteForegroundKeyboard()
         {
@@ -195,7 +198,7 @@ namespace Ryujinx.HLE.HOS.Applets
                 _keyboardForegroundConfig.StringLengthMax = 100;
             }
 
-            if (_device.UIHandler == null)
+            if (Switch.Current.UIHandler == null)
             {
                 Logger.Warning?.Print(LogClass.Application, "GUI Handler is not set. Falling back to default");
 
@@ -218,7 +221,7 @@ namespace Ryujinx.HLE.HOS.Applets
                     InitialText = initialText,
                 };
 
-                _lastResult = _device.UIHandler.DisplayInputDialog(args, out _textValue) ? KeyboardResult.Accept : KeyboardResult.Cancel;
+                _lastResult = Switch.Current.UIHandler.DisplayInputDialog(args, out _textValue) ? KeyboardResult.Accept : KeyboardResult.Cancel;
                 _textValue ??= initialText ?? DefaultInputText;
             }
 
@@ -443,6 +446,7 @@ namespace Ryujinx.HLE.HOS.Applets
                     if ((newCalc.Flags & KeyboardCalcFlags.SetInputText) != 0)
                     {
                         _textValue = newCalc.InputText;
+                        _cursorBegin = _textValue.Length;
                         updateText = true;
 
                         Logger.Debug?.Print(LogClass.ServiceAm, $"Input text set to {_textValue}");
@@ -458,7 +462,7 @@ namespace Ryujinx.HLE.HOS.Applets
                     if (updateText)
                     {
                         _dynamicTextInputHandler.SetText(_textValue, _cursorBegin);
-                        _keyboardRenderer.UpdateTextState(_textValue, _cursorBegin, _cursorBegin, null, null);
+                        _keyboardRenderer?.UpdateTextState(_textValue, _cursorBegin, _cursorBegin, null, null);
                     }
 
                     if ((newCalc.Flags & KeyboardCalcFlags.MustShow) != 0)
@@ -503,8 +507,8 @@ namespace Ryujinx.HLE.HOS.Applets
 
             _dynamicTextInputHandler.TextProcessingEnabled = true;
 
-            _keyboardRenderer.UpdateCommandState(null, null, true);
-            _keyboardRenderer.UpdateTextState(null, null, null, null, true);
+            _keyboardRenderer?.UpdateCommandState(null, null, true);
+            _keyboardRenderer?.UpdateTextState(null, null, null, null, true);
         }
 
         private void DeactivateFrontend()
@@ -556,8 +560,8 @@ namespace Ryujinx.HLE.HOS.Applets
 
                         _dynamicTextInputHandler.TextProcessingEnabled = typingEnabled;
 
-                        _keyboardRenderer.UpdateTextState(null, null, null, null, typingEnabled);
-                        _keyboardRenderer.UpdateCommandState(null, null, controllerEnabled);
+                        _keyboardRenderer?.UpdateTextState(null, null, null, null, typingEnabled);
+                        _keyboardRenderer?.UpdateCommandState(null, null, controllerEnabled);
                     }
                 }
             }
@@ -584,7 +588,7 @@ namespace Ryujinx.HLE.HOS.Applets
 
                 _textValue = text;
                 _cursorBegin = cursorBegin;
-                _keyboardRenderer.UpdateTextState(text, cursorBegin, cursorEnd, overwriteMode, null);
+                _keyboardRenderer?.UpdateTextState(text, cursorBegin, cursorEnd, overwriteMode, null);
 
                 PushUpdatedState(text, cursorBegin, KeyboardResult.NotSet);
             }
@@ -602,10 +606,10 @@ namespace Ryujinx.HLE.HOS.Applets
                 switch (button)
                 {
                     case NpadButton.A:
-                        _keyboardRenderer.UpdateCommandState(_canAcceptController, null, null);
+                        _keyboardRenderer?.UpdateCommandState(_canAcceptController, null, null);
                         break;
                     case NpadButton.B:
-                        _keyboardRenderer.UpdateCommandState(null, _canAcceptController, null);
+                        _keyboardRenderer?.UpdateCommandState(null, _canAcceptController, null);
                         break;
                 }
             }
@@ -621,11 +625,11 @@ namespace Ryujinx.HLE.HOS.Applets
                 {
                     case NpadButton.A:
                         result = KeyboardResult.Accept;
-                        _keyboardRenderer.UpdateCommandState(false, null, null);
+                        _keyboardRenderer?.UpdateCommandState(false, null, null);
                         break;
                     case NpadButton.B:
                         result = KeyboardResult.Cancel;
-                        _keyboardRenderer.UpdateCommandState(null, false, null);
+                        _keyboardRenderer?.UpdateCommandState(null, false, null);
                         break;
                 }
 

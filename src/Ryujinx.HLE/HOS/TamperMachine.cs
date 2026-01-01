@@ -1,8 +1,9 @@
 using Ryujinx.Common.Logging;
-using Ryujinx.HLE.HOS.Kernel;
-using Ryujinx.HLE.HOS.Kernel.Process;
-using Ryujinx.HLE.HOS.Services.Hid;
 using Ryujinx.HLE.HOS.Tamper;
+using Ryujinx.Horizon.Kernel;
+using Ryujinx.Horizon.Kernel.Process;
+using Ryujinx.Horizon.Sdk.Hid.Types;
+using Ryujinx.Horizon.Sdk.Hid.Types.Npad;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -84,9 +85,17 @@ namespace Ryujinx.HLE.HOS
             }
         }
 
+        public void EnableAllCheats()
+        {
+            foreach (ITamperProgram program in _programDictionary.Values)
+            {
+                program.IsEnabled = true;
+            }
+        }
+
         private static bool IsProcessValid(ITamperedProcess process)
         {
-            return process.State is not ProcessState.Crashed and not ProcessState.Exiting and not ProcessState.Exited;
+            return process.State is not ProcessState.Crashed and not ProcessState.Terminating and not ProcessState.Terminated;
         }
 
         private void TamperRunner()

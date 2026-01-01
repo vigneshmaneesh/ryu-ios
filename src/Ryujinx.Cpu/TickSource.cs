@@ -1,67 +1,95 @@
+using ARMeilleure.State;
 using System;
 using System.Diagnostics;
+using System.Threading;
 
 namespace Ryujinx.Cpu
 {
-    public class TickSource : ITickSource
+    public static class TickSource
     {
-        private static Stopwatch _tickCounter;
+        public const long RealityTickScalar = 100;
 
-        private static double _hostTickFreq;
+        /// <summary>
+        /// Counter frequency in Hertz.
+        /// </summary>
+        public const ulong Frequency = 19_200_000;
 
-        /// <inheritdoc/>
-        public ulong Frequency { get; }
+        public static readonly TickCounter Counter;
 
-        /// <inheritdoc/>
-        public ulong Counter => (ulong)(ElapsedSeconds * Frequency);
+        private static readonly Stopwatch _tickCounter;
 
+        private static readonly double _hostTickFreq;
 
-        public long TickScalar { get; set; }
+        /// <summary>
+        /// Current counter value.
+        /// </summary>
+        public static ulong Count => (ulong)(ElapsedSeconds * Frequency);
+        
+        /// <summary>
+        /// Clock tick scalar, in percent points (100 = 1.0).
+        /// </summary>
+        public static long TickScalar { get; set; }
 
-        private static long _acumElapsedTicks;
+                    Volatile.Write(ref _snapshot, new TickSnapshot(hostTicks, snapshot.GetElapsedTicks(hostTicks), value));
+                }
+            }
+        }
 
-        private static long _lastElapsedTicks;
-
-        private long ElapsedTicks
+        /// <summary>
+        /// Time elapsed since the counter was created.
+        /// </summary>
+        private static long ElapsedTicks
         {
             get
             {
-                long elapsedTicks = _tickCounter.ElapsedTicks;
+                TickSnapshot snapshot = Volatile.Read(ref _snapshot);
 
-                _acumElapsedTicks += (elapsedTicks - _lastElapsedTicks) * TickScalar / 100;
-
-                _lastElapsedTicks = elapsedTicks;
-
-                return _acumElapsedTicks;
+                return snapshot.GetElapsedTicks(_tickCounter.ElapsedTicks);
             }
         }
 
         /// <inheritdoc/>
 
-        public TimeSpan ElapsedTime => Stopwatch.GetElapsedTime(0, ElapsedTicks);
+        public static TimeSpan ElapsedTime => Stopwatch.GetElapsedTime(0, ElapsedTicks);
 
         /// <inheritdoc/>
-        public double ElapsedSeconds => ElapsedTicks * _hostTickFreq;
+        public static double ElapsedSeconds => ElapsedTicks * _hostTickFreq;
 
-        public TickSource(ulong frequency)
+        static TickSource()
         {
-            Frequency = frequency;
+            Counter = new TickCounter();
+            
+            TickScalar = RealityTickScalar;
             _hostTickFreq = 1.0 / Stopwatch.Frequency;
+            _snapshot = new TickSnapshot(0, 0, ITickSource.RealityTickScalar);
 
             _tickCounter = new Stopwatch();
             _tickCounter.Start();
         }
 
-        /// <inheritdoc/>
-        public void Suspend()
+        /// <summary>
+        /// Stops counting.
+        /// </summary>
+        public static void Suspend()
         {
             _tickCounter.Stop();
         }
 
-        /// <inheritdoc/>
-        public void Resume()
+        /// <summary>
+        /// Resumes counting after a call to <see cref="Suspend"/>.
+        /// </summary>
+        public static void Resume()
         {
             _tickCounter.Start();
+        }
+
+        public class TickCounter : ICounter
+        {
+            /// <inheritdoc/>
+            ulong ICounter.Frequency => TickSource.Frequency;
+
+            /// <inheritdoc/>
+            ulong ICounter.Counter => TickSource.Count;
         }
     }
 }

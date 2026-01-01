@@ -10,10 +10,12 @@ using LibHac.Util;
 using Ryujinx.Common.Configuration;
 using Ryujinx.Common.Logging;
 using Ryujinx.Common.Utilities;
-using Ryujinx.HLE.HOS.Kernel.Process;
-using Ryujinx.HLE.Loaders.Executables;
 using Ryujinx.HLE.Loaders.Mods;
 using Ryujinx.HLE.Loaders.Processes;
+using Ryujinx.Horizon.Kernel.Process;
+using Ryujinx.Horizon.Sdk.Fssrv.Impl;
+using Ryujinx.Horizon.Sdk.Fssrv.Types;
+using Ryujinx.Horizon.Sdk.Ldr.Types.Executables;
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
@@ -21,12 +23,12 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using LazyFile = Ryujinx.HLE.HOS.Services.Fs.FileSystemProxy.LazyFile;
+using OpenMode = LibHac.Fs.OpenMode;
 using Path = System.IO.Path;
 
 namespace Ryujinx.HLE.HOS
 {
-    public class ModLoader
+    public class ModLoader : IModLoader
     {
         private const string RomfsDir = "romfs";
         private const string ExefsDir = "exefs";
@@ -140,6 +142,8 @@ namespace Ryujinx.HLE.HOS
         }
 
         private static bool StrEquals(string s1, string s2) => string.Equals(s1, s2, StringComparison.OrdinalIgnoreCase);
+
+        private static string NormalizeCheatId(string buildId) => buildId[..Math.Min(Cheat.CheatIdSize, buildId.Length)].ToUpperInvariant();
 
         public static string GetModsBasePath() => EnsureBaseDirStructure(AppDataManager.GetModsPath());
         public static string GetSdModsBasePath() => EnsureBaseDirStructure(AppDataManager.GetSdModsPath());
@@ -374,7 +378,17 @@ namespace Ryujinx.HLE.HOS
             using StreamReader cheatData = cheatFile.OpenText();
             while (cheatData.ReadLine() is { } line)
             {
-                line = line.Trim();
+                line = StripCheatLineComment(line).Trim();
+
+                if (line.Length == 0 || IsCheatCommentLine(line))
+                {
+                    continue;
+                }
+
+                if (line[0] == '\uFEFF')
+                {
+                    line = line[1..].TrimStart();
+                }
 
                 if (line.StartsWith('['))
                 {
@@ -410,6 +424,28 @@ namespace Ryujinx.HLE.HOS
             {
                 yield return new Cheat($"<{cheatName} Cheat>", cheatFile, instructions);
             }
+        }
+
+        private static string StripCheatLineComment(string line)
+        {
+            int commentIndex = -1;
+
+            foreach (string marker in new[] { "//", "#", ";" })
+            {
+                int index = line.IndexOf(marker, StringComparison.Ordinal);
+
+                if (index >= 0 && (commentIndex < 0 || index < commentIndex))
+                {
+                    commentIndex = index;
+                }
+            }
+
+            return commentIndex >= 0 ? line[..commentIndex] : line;
+        }
+
+        private static bool IsCheatCommentLine(string line)
+        {
+            return line.Length >= 2 && line[0] == '{' && line[^1] == '}';
         }
 
         // Assumes searchDirPaths don't overlap
@@ -475,7 +511,7 @@ namespace Ryujinx.HLE.HOS
             CollectMods(_appMods, _patches, searchDirPaths);
         }
 
-        internal IStorage ApplyRomFsMods(ulong applicationId, IStorage baseStorage)
+        public IStorage ApplyRomFsMods(ulong applicationId, IStorage baseStorage)
         {
             if (!_appMods.TryGetValue(applicationId, out ModCache mods) || mods.RomfsDirs.Count + mods.RomfsContainers.Count == 0)
             {
@@ -690,7 +726,7 @@ namespace Ryujinx.HLE.HOS
             return modLoadResult;
         }
 
-        internal void ApplyNroPatches(NroExecutable nro)
+        public void ApplyNroPatches(NroExecutable nro)
         {
             List<Mod<DirectoryInfo>> nroPatches = _patches.NroPatches;
 
@@ -735,12 +771,18 @@ namespace Ryujinx.HLE.HOS
             }
 
             List<Cheat> cheats = mods.Cheats;
-            Dictionary<string, ulong> processExes = tamperInfo.BuildIds.Zip(tamperInfo.CodeAddresses, (k, v) => new { k, v })
-                .ToDictionary(x => x.k[..Math.Min(Cheat.CheatIdSize, x.k.Length)], x => x.v);
+            string[] buildIds = tamperInfo.BuildIds.ToArray();
+            ulong[] codeAddresses = tamperInfo.CodeAddresses.ToArray();
+            Dictionary<string, ulong> processExes = new(StringComparer.OrdinalIgnoreCase);
+
+            for (int index = 0; index < Math.Min(buildIds.Length, codeAddresses.Length); index++)
+            {
+                processExes[NormalizeCheatId(buildIds[index])] = codeAddresses[index];
+            }
 
             foreach (Cheat cheat in cheats)
             {
-                string cheatId = Path.GetFileNameWithoutExtension(cheat.Path.Name).ToUpper();
+                string cheatId = NormalizeCheatId(Path.GetFileNameWithoutExtension(cheat.Path.Name));
 
                 if (!processExes.TryGetValue(cheatId, out ulong exeAddress))
                 {
@@ -760,11 +802,22 @@ namespace Ryujinx.HLE.HOS
         internal static void EnableCheats(ulong applicationId, TamperMachine tamperMachine)
         {
             DirectoryInfo contentDirectory = FindApplicationDir(new DirectoryInfo(Path.Combine(GetModsBasePath(), AmsContentsDir)), $"{applicationId:x16}");
+
+            if (contentDirectory == null)
+            {
+                tamperMachine.EnableAllCheats();
+                return;
+            }
+
             string enabledCheatsPath = Path.Combine(contentDirectory.FullName, CheatDir, "enabled.txt");
 
             if (File.Exists(enabledCheatsPath))
             {
                 tamperMachine.EnableCheats(File.ReadAllLines(enabledCheatsPath));
+            }
+            else
+            {
+                tamperMachine.EnableAllCheats();
             }
         }
 

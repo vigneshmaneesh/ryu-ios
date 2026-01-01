@@ -35,9 +35,17 @@ using Ryujinx.Graphics.GAL.Multithreading;
 using Ryujinx.Graphics.Gpu;
 using Ryujinx.Graphics.OpenGL;
 using Ryujinx.Graphics.Vulkan;
-using Ryujinx.HLE.FileSystem;
+using Ryujinx.HLE;
 using Ryujinx.HLE.HOS;
-using Ryujinx.HLE.HOS.Services.Account.Acc;
+using Ryujinx.Horizon.Common;
+using Ryujinx.Horizon.Sdk.Account.Impl;
+using Ryujinx.Horizon.Sdk.Am;
+using Ryujinx.Horizon.Sdk.Fssrv.Impl;
+using Ryujinx.Horizon.Sdk.Ncm.Impl;
+using Ryujinx.Horizon.Sdk.Ncm.Types;
+using Ryujinx.Horizon.Services.Hid;
+using Ryujinx.Horizon.Services.Ncm;
+using Ryujinx.Horizon.Services.NvnFlinger;
 using Ryujinx.Input;
 using Ryujinx.Input.HLE;
 using SkiaSharp;
@@ -46,6 +54,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -62,7 +71,7 @@ using VSyncMode = Ryujinx.Common.Configuration.VSyncMode;
 
 namespace Ryujinx.Ava.Systems
 {
-    internal class AppHost
+    internal class AppHost : IDisposable
     {
         private const int CursorHideIdleTime = 5; // Hide Cursor seconds.
         private const float MaxResolutionScale = 4.0f; // Max resolution hotkeys can scale to before wrapping.
@@ -78,8 +87,6 @@ namespace Ryujinx.Ava.Systems
         private readonly Stopwatch _playTimer;
         private long _ticks;
 
-        private readonly AccountManager _accountManager;
-        private readonly UserChannelPersistence _userChannelPersistence;
         private readonly InputManager _inputManager;
 
         private readonly MainWindowViewModel _viewModel;
@@ -129,10 +136,8 @@ namespace Ryujinx.Ava.Systems
         public event EventHandler<StatusUpdatedEventArgs> StatusUpdatedEvent;
 
         public VirtualFileSystem VirtualFileSystem { get; }
-        public ContentManager ContentManager { get; }
         public NpadManager NpadManager { get; }
         public TouchScreenManager TouchScreenManager { get; }
-        public HLE.Switch Device { get; set; }
 
         public int Width { get; private set; }
         public int Height { get; private set; }
@@ -146,16 +151,11 @@ namespace Ryujinx.Ava.Systems
             string applicationPath,
             ulong applicationId,
             VirtualFileSystem virtualFileSystem,
-            ContentManager contentManager,
-            AccountManager accountManager,
-            UserChannelPersistence userChannelPersistence,
             MainWindowViewModel viewmodel,
             TopLevel topLevel)
         {
             _viewModel = viewmodel;
             _inputManager = inputManager;
-            _accountManager = accountManager;
-            _userChannelPersistence = userChannelPersistence;
             _renderingThread = new Thread(RenderLoop) { Name = "GUI.RenderThread" };
             _lastCursorMoveTime = Stopwatch.GetTimestamp();
             _glLogLevel = ConfigurationState.Instance.Logger.GraphicsDebugLevel;
@@ -170,7 +170,6 @@ namespace Ryujinx.Ava.Systems
             ApplicationPath = applicationPath;
             ApplicationId = applicationId;
             VirtualFileSystem = virtualFileSystem;
-            ContentManager = contentManager;
 
             RendererHost = renderer;
 
@@ -211,13 +210,9 @@ namespace Ryujinx.Ava.Systems
 
             ConfigurationState.Instance.System.EnableInternetAccess.Event += UpdateEnableInternetAccessState;
             ConfigurationState.Instance.Multiplayer.LanInterfaceId.Event += UpdateLanInterfaceIdState;
-            ConfigurationState.Instance.Multiplayer.Mode.Event += UpdateMultiplayerModeState;
             ConfigurationState.Instance.Multiplayer.LdnPassphrase.Event += UpdateLdnPassphraseState;
-            ConfigurationState.Instance.Multiplayer.LdnServer.Event += UpdateLdnServerState;
-            ConfigurationState.Instance.Multiplayer.DisableP2p.Event += UpdateDisableP2pState;
-
-            ConfigurationState.Instance.Debug.EnableGdbStub.Event += UpdateEnableGdbStubState;
-            ConfigurationState.Instance.Debug.GdbStubPort.Event += UpdateGdbStubPortState;
+            ConfigurationState.Instance.Multiplayer.DisableP2p.Event += UpdateDisableP2PState;
+            
             ConfigurationState.Instance.Debug.DebuggerSuspendOnStart.Event += UpdateDebuggerSuspendOnStartState;
 
             _gpuCancellationTokenSource = new CancellationTokenSource();
@@ -306,11 +301,8 @@ namespace Ryujinx.Ava.Systems
 
         public void UpdateVSyncMode(object sender, ReactiveEventArgs<VSyncMode> e)
         {
-            if (Device != null)
-            {
-                Device.VSyncMode = e.NewValue;
-                Device.UpdateVSyncInterval();
-            }
+            NvnFlingerService.SurfaceFlinger?.VSyncMode = e.NewValue;
+            NvnFlingerService.SurfaceFlinger?.UpdateVSyncInterval();
 
             _renderer.Window?.ChangeVSyncMode(e.NewValue);
 
@@ -319,7 +311,7 @@ namespace Ryujinx.Ava.Systems
 
         public void VSyncModeToggle()
         {
-            VSyncMode oldVSyncMode = Device.VSyncMode;
+            VSyncMode oldVSyncMode = NvnFlingerService.SurfaceFlinger.VSyncMode;
             bool customVSyncIntervalEnabled = ConfigurationState.Instance.Graphics.EnableCustomVSyncInterval.Value;
 
             UpdateVSyncMode(this, new ReactiveEventArgs<VSyncMode>(
@@ -330,20 +322,14 @@ namespace Ryujinx.Ava.Systems
 
         private void UpdateCustomVSyncIntervalValue(object sender, ReactiveEventArgs<int> e)
         {
-            if (Device != null)
-            {
-                Device.TargetVSyncInterval = e.NewValue;
-                Device.UpdateVSyncInterval();
-            }
+            NvnFlingerService.SurfaceFlinger?.TargetVSyncInterval = e.NewValue;
+            NvnFlingerService.SurfaceFlinger?.UpdateVSyncInterval();
         }
 
         private void UpdateCustomVSyncIntervalEnabled(object sender, ReactiveEventArgs<bool> e)
         {
-            if (Device != null)
-            {
-                Device.CustomVSyncIntervalEnabled = e.NewValue;
-                Device.UpdateVSyncInterval();
-            }
+            NvnFlingerService.SurfaceFlinger?.CustomVSyncIntervalEnabled = e.NewValue;
+            NvnFlingerService.SurfaceFlinger?.UpdateVSyncInterval();
         }
 
         private void ShowCursor()
@@ -397,7 +383,7 @@ namespace Ryujinx.Ava.Systems
                 {
                     lock (_lockObject)
                     {
-                        string applicationName = Device.Processes.ActiveApplication.Name;
+                        string applicationName = Switch.Current?.Processes.ActiveApplication.Name;
                         string sanitizedApplicationName = FileSystemUtils.SanitizeFileName(applicationName);
                         DateTime currentTime = DateTime.Now;
 
@@ -438,7 +424,7 @@ namespace Ryujinx.Ava.Systems
 
                         SaveBitmapAsPng(bitmapToSave, path);
 
-                        Logger.Notice.Print(LogClass.Application, $"Screenshot saved to {path}", "Screenshot");
+                        Logger.Notice.Print(LogClass.Application, $"Screenshot saved to '{path}'.", "Screenshot");
                     }
                 });
             }
@@ -467,23 +453,21 @@ namespace Ryujinx.Ava.Systems
 
             if (ConfigurationState.Instance.System.UseInputGlobalConfig.Value && Program.UseExtraConfig)
             {
-                NpadManager.Initialize(Device, ConfigurationState.InstanceExtra.Hid.InputConfig, ConfigurationState.Instance.Hid.EnableKeyboard, ConfigurationState.Instance.Hid.EnableMouse);
+                NpadManager.Initialize(ConfigurationState.InstanceExtra.Hid.InputConfig, ConfigurationState.InstanceExtra.Hid.PlayerInputAssignments, ConfigurationState.Instance.Hid.EnableKeyboard, ConfigurationState.Instance.Hid.EnableMouse);
             }
             else
             {
-                NpadManager.Initialize(Device, ConfigurationState.Instance.Hid.InputConfig, ConfigurationState.Instance.Hid.EnableKeyboard, ConfigurationState.Instance.Hid.EnableMouse);
+                NpadManager.Initialize(ConfigurationState.Instance.Hid.InputConfig, ConfigurationState.Instance.Hid.PlayerInputAssignments, ConfigurationState.Instance.Hid.EnableKeyboard, ConfigurationState.Instance.Hid.EnableMouse);
             }
-
-            TouchScreenManager.Initialize(Device);
-
-            _viewModel.IsGameRunning = true;
 
             Dispatcher.UIThread.InvokeAsync(() =>
             {
-                _viewModel.Title = TitleHelper.ActiveApplicationTitle(Device.Processes.ActiveApplication, Program.Version, !ConfigurationState.Instance.ShowOldUI);
+                _viewModel.IsGameRunning = true;
+                _viewModel.IsPaused = false;
+                _viewModel.Title = TitleHelper.ActiveApplicationTitle(Switch.Current?.Processes.ActiveApplication, Program.Version, !ConfigurationState.Instance.ShowOldUI);
             });
 
-            _viewModel.SetUiProgressHandlers(Device);
+            _viewModel.SetUiProgressHandlers();
 
             RendererHost.BoundsChanged += Window_BoundsChanged;
 
@@ -502,12 +486,12 @@ namespace Ryujinx.Ava.Systems
 
         private void UpdateIgnoreMissingServicesState(object sender, ReactiveEventArgs<bool> args)
         {
-            Device?.Configuration.IgnoreMissingServices = args.NewValue;
+            Switch.Current?.System.Config.IgnoreMissingServices = args.NewValue;
         }
 
         private void UpdateAspectRatioState(object sender, ReactiveEventArgs<AspectRatio> args)
         {
-            Device?.Configuration.AspectRatio = args.NewValue;
+            Switch.Current?.System.Config.AspectRatio = args.NewValue;
         }
 
         private void UpdateAntiAliasing(object sender, ReactiveEventArgs<AntiAliasing> e)
@@ -517,12 +501,12 @@ namespace Ryujinx.Ava.Systems
 
         private void UpdateDockedModeState(object sender, ReactiveEventArgs<bool> e)
         {
-            Device?.System.ChangeDockedModeState(e.NewValue);
+            Switch.Current?.ChangeDockedModeState(e.NewValue);
         }
 
         public void UpdateAudioVolumeState(object sender, ReactiveEventArgs<float> e)
         {
-            Device?.SetVolume(e.NewValue);
+            Switch.Current?.SetVolume(e.NewValue);
 
             Dispatcher.UIThread.Post(() =>
             {
@@ -532,53 +516,40 @@ namespace Ryujinx.Ava.Systems
 
         private void UpdateEnableInternetAccessState(object sender, ReactiveEventArgs<bool> e)
         {
-            Device.Configuration.EnableInternetAccess = e.NewValue;
+            Switch.Current?.EnableInternetAccess = e.NewValue;
         }
 
         private void UpdateLanInterfaceIdState(object sender, ReactiveEventArgs<string> e)
         {
-            Device.Configuration.MultiplayerLanInterfaceId = e.NewValue;
-        }
-
-        private void UpdateMultiplayerModeState(object sender, ReactiveEventArgs<MultiplayerMode> e)
-        {
-            Device.Configuration.MultiplayerMode = e.NewValue;
+            Switch.Current?.System.Config.MultiplayerLanInterfaceId = e.NewValue;
         }
 
         private void UpdateLdnPassphraseState(object sender, ReactiveEventArgs<string> e)
         {
-            Device.Configuration.MultiplayerLdnPassphrase = e.NewValue;
+            Switch.Current?.System.Config.MultiplayerLdnPassphrase = e.NewValue;
         }
 
-        private void UpdateLdnServerState(object sender, ReactiveEventArgs<string> e)
+        private void UpdateDisableP2PState(object sender, ReactiveEventArgs<bool> e)
         {
-            Device.Configuration.MultiplayerLdnServer = e.NewValue;
-        }
-
-        private void UpdateDisableP2pState(object sender, ReactiveEventArgs<bool> e)
-        {
-            Device.Configuration.MultiplayerDisableP2p = e.NewValue;
-        }
-
-        private void UpdateEnableGdbStubState(object sender, ReactiveEventArgs<bool> e)
-        {
-            Device.Configuration.EnableGdbStub = e.NewValue;
-        }
-
-        private void UpdateGdbStubPortState(object sender, ReactiveEventArgs<ushort> e)
-        {
-            Device.Configuration.GdbStubPort = e.NewValue;
+            Switch.Current?.System.Config.MultiplayerDisableP2P = e.NewValue;
         }
 
         private void UpdateDebuggerSuspendOnStartState(object sender, ReactiveEventArgs<bool> e)
         {
-            Device.Configuration.DebuggerSuspendOnStart = e.NewValue;
+            Switch.Current?.System.Config.DebuggerSuspendOnStart = e.NewValue;
         }
 
         public void Stop()
         {
             _isActive = false;
+            _viewModel.IsPaused = false;
             _playTimer.Stop();
+            
+            GCSettings.LatencyMode = GCLatencyMode.Interactive;
+            if (ConfigurationState.Instance.System.GCLowLatency)
+            {
+                Logger.Info?.Print(LogClass.Application, "Garbage collector set to interactive mode.");
+            }
         }
 
         private void Exit()
@@ -610,28 +581,43 @@ namespace Ryujinx.Ava.Systems
             Dispose();
 
             _isActive = false;
-
-            // NOTE: The render loop is allowed to stay alive until the renderer itself is disposed, as it may handle resource dispose.
-            // We only need to wait for all commands submitted during the main gpu loop to be processed.
-            _gpuDoneEvent.WaitOne();
-            _gpuDoneEvent.Dispose();
+            
+            GpuContext gpu = Switch.Current?.Gpu;
 
             DisplaySleep.Restore();
 
             NpadManager.Dispose();
             TouchScreenManager.Dispose();
-            Device.Dispose();
+            Switch.Current?.Dispose();
+            
+            // NOTE: The render loop is allowed to stay alive until the renderer itself is disposed, as it may handle resource dispose.
+            // We only need to wait for all commands submitted during the main gpu loop to be processed.
+            // If the GPU has no work and is cancelled, we need to handle that as well.
 
-            DisposeGpu();
+            WaitHandle.WaitAny(new[] { _gpuDoneEvent, _gpuCancellationTokenSource.Token.WaitHandle });
 
+            if (_renderingStarted)
+            {
+                // Waiting for work to be finished before we dispose.
+                gpu.WaitUntilGpuReady();
+            }
+            
+            _gpuDoneEvent.Dispose();
+            _gpuCancellationTokenSource.Dispose();
+            
+            DisposeGpu(gpu);
             AppExit?.Invoke(this, EventArgs.Empty);
         }
 
-        private void Dispose()
+        // MUST be public to inherit from IDisposable
+        public void Dispose()
         {
-            if (Device.Processes != null)
-                MainWindowViewModel.UpdateGameMetadata(Device.Processes.ActiveApplication.ProgramIdText, _playTimer.Elapsed);
-
+            if (Switch.Current?.Processes != null)
+            {
+                MainWindowViewModel.UpdateGameMetadata(Switch.Current?.Processes.ActiveApplication?.ProgramIdText, 
+                    _playTimer.Elapsed);
+            }
+            
             ConfigurationState.Instance.System.IgnoreMissingServices.Event -= UpdateIgnoreMissingServicesState;
             ConfigurationState.Instance.Graphics.AspectRatio.Event -= UpdateAspectRatioState;
             ConfigurationState.Instance.System.EnableDockedMode.Event -= UpdateDockedModeState;
@@ -646,13 +632,18 @@ namespace Ryujinx.Ava.Systems
             _topLevel.PointerExited -= TopLevel_PointerExited;
 
             _gpuCancellationTokenSource.Cancel();
-            _gpuCancellationTokenSource.Dispose();
 
             _chrono.Stop();
             _playTimer.Stop();
+            
+            GCSettings.LatencyMode = GCLatencyMode.Interactive;
+            if (ConfigurationState.Instance.System.GCLowLatency)
+            {
+                Logger.Info?.Print(LogClass.Application, "Garbage collector set to interactive mode.");
+            }
         }
 
-        public void DisposeGpu()
+        public void DisposeGpu(GpuContext gpu)
         {
             if (OperatingSystem.IsWindows())
             {
@@ -665,14 +656,20 @@ namespace Ryujinx.Ava.Systems
                 // Try to bind the OpenGL context before calling the shutdown event.
                 openGlWindow.MakeCurrent(false, false);
 
-                Device.DisposeGpu();
+                gpu.Dispose();
 
                 // Unbind context and destroy everything.
                 openGlWindow.MakeCurrent(true, false);
             }
             else
             {
-                Device.DisposeGpu();
+                // No use waiting on something that never started work
+                if (_renderingStarted)
+                {
+                    gpu.WaitUntilGpuReady();
+                }
+                
+                gpu.Dispose();
             }
         }
 
@@ -686,26 +683,26 @@ namespace Ryujinx.Ava.Systems
             _cursorState = CursorStates.ForceChangeCursor;
         }
 
-        public async Task<bool> LoadGuestApplication(BlitStruct<ApplicationControlProperty>? customNacpData = null)
+        public async Task LoadGuestApplication(CancellationTokenSource cts, BlitStruct<ApplicationControlProperty>? customNacpData = null)
         {
             DiscordIntegrationModule.GuestAppStartedAt = Timestamps.Now;
 
             InitEmulatedSwitch();
-            MainWindow.UpdateGraphicsConfig();
+            SystemVersion firmwareVersion = NcmService.ContentManager.GetCurrentFirmwareVersion();
 
-            SystemVersion firmwareVersion = ContentManager.GetCurrentFirmwareVersion();
+            MainWindow.UpdateGraphicsConfig();
 
             if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime)
             {
-                if (!SetupValidator.CanStartApplication(ContentManager, ApplicationPath, out UserError userError))
+                if (!SetupValidator.CanStartApplication(ApplicationPath, out UserError userError))
                 {
-                    if (SetupValidator.CanFixStartApplication(ContentManager, ApplicationPath, userError, out firmwareVersion))
+                    if (SetupValidator.CanFixStartApplication(ApplicationPath, userError, out firmwareVersion))
                     {
                         if (userError is UserError.NoFirmware)
                         {
                             UserResult result = await ContentDialogHelper.CreateConfirmationDialog(
-                                LocaleManager.Instance[LocaleKeys.DialogFirmwareNoFirmwareInstalledMessage],
-                                LocaleManager.Instance.UpdateAndGetDynamicValue(LocaleKeys.DialogFirmwareInstallEmbeddedMessage, firmwareVersion.VersionString),
+                                LocaleManager.Instance[LocaleKeys.Dialog_Firmware_InstallerNotInstalledMessage],
+                                LocaleManager.Instance.UpdateAndGetDynamicValue(LocaleKeys.Dialog_Firmware_InstallerEmbeddedMessage, firmwareVersion.VersionString),
                                 LocaleManager.Instance[LocaleKeys.InputDialogYes],
                                 LocaleManager.Instance[LocaleKeys.InputDialogNo],
                                 string.Empty);
@@ -713,30 +710,32 @@ namespace Ryujinx.Ava.Systems
                             if (result != UserResult.Yes)
                             {
                                 await UserErrorDialog.ShowUserErrorDialog(userError);
-                                Device.Dispose();
+                                Switch.Current?.Dispose();
 
-                                return false;
+                                cts.Cancel();
+                                throw new OperationCanceledException(cts.Token);
                             }
                         }
 
-                        if (!SetupValidator.TryFixStartApplication(ContentManager, ApplicationPath, userError, out _))
+                        if (!SetupValidator.TryFixStartApplication(ApplicationPath, userError, out _))
                         {
                             await UserErrorDialog.ShowUserErrorDialog(userError);
-                            Device.Dispose();
+                            Switch.Current?.Dispose();
 
-                            return false;
+                            cts.Cancel();
+                            throw new OperationCanceledException(cts.Token);
                         }
 
-                        // Tell the user that we installed a firmware for them.
+                        // Tell the user that we installed firmware for them.
                         if (userError is UserError.NoFirmware)
                         {
-                            firmwareVersion = ContentManager.GetCurrentFirmwareVersion();
+                            firmwareVersion = NcmService.ContentManager.GetCurrentFirmwareVersion();
 
                             _viewModel.RefreshFirmwareStatus();
 
                             await ContentDialogHelper.CreateInfoDialog(
-                                LocaleManager.Instance.UpdateAndGetDynamicValue(LocaleKeys.DialogFirmwareInstalledMessage, firmwareVersion.VersionString),
-                                LocaleManager.Instance.UpdateAndGetDynamicValue(LocaleKeys.DialogFirmwareInstallEmbeddedSuccessMessage, firmwareVersion.VersionString),
+                                LocaleManager.Instance.UpdateAndGetDynamicValue(LocaleKeys.Dialog_Firmware_InstallerInstalledMessage, firmwareVersion.VersionString),
+                                LocaleManager.Instance.UpdateAndGetDynamicValue(LocaleKeys.Dialog_Firmware_InstallerEmbeddedSuccessMessage, firmwareVersion.VersionString),
                                 LocaleManager.Instance[LocaleKeys.InputDialogOk],
                                 string.Empty,
                                 LocaleManager.Instance[LocaleKeys.RyujinxInfo]);
@@ -745,9 +744,10 @@ namespace Ryujinx.Ava.Systems
                     else
                     {
                         await UserErrorDialog.ShowUserErrorDialog(userError);
-                        Device.Dispose();
+                        Switch.Current?.Dispose();
 
-                        return false;
+                        cts.Cancel();
+                        throw new OperationCanceledException(cts.Token);
                     }
                 }
             }
@@ -758,11 +758,12 @@ namespace Ryujinx.Ava.Systems
             {
                 Logger.Info?.Print(LogClass.Application, "Loading as Firmware Title (NCA).");
 
-                if (!Device.LoadNca(ApplicationPath, customNacpData))
+                if (!Switch.Current.LoadNca(ApplicationPath, customNacpData))
                 {
-                    Device.Dispose();
+                    Switch.Current?.Dispose();
 
-                    return false;
+                    cts.Cancel();
+                    throw new OperationCanceledException(cts.Token);
                 }
             }
             else if (Directory.Exists(ApplicationPath))
@@ -780,22 +781,24 @@ namespace Ryujinx.Ava.Systems
                 {
                     Logger.Info?.Print(LogClass.Application, "Loading as cart with RomFS.");
 
-                    if (!Device.LoadCart(ApplicationPath, romFsFiles[0]))
+                    if (!Switch.Current.LoadCart(ApplicationPath, romFsFiles[0]))
                     {
-                        Device.Dispose();
+                        await ContentDialogHelper.CreateErrorDialog(LocaleManager.Instance.UpdateAndGetDynamicValue(LocaleKeys.Error_NoUnpackedApplicationFoundInFolder));
+                        Switch.Current?.Dispose();
 
-                        return false;
+                        cts.Cancel();
+                        throw new OperationCanceledException(cts.Token);
                     }
                 }
                 else
                 {
                     Logger.Info?.Print(LogClass.Application, "Loading as cart WITHOUT RomFS.");
-
-                    if (!Device.LoadCart(ApplicationPath))
+                    if (!Switch.Current.LoadCart(ApplicationPath))
                     {
-                        Device.Dispose();
-
-                        return false;
+                        await ContentDialogHelper.CreateErrorDialog(LocaleManager.Instance.UpdateAndGetDynamicValue(LocaleKeys.Error_NoUnpackedApplicationFoundInFolder));
+                        Switch.Current?.Dispose();
+                        cts.Cancel();
+                        throw new OperationCanceledException(cts.Token);
                     }
                 }
             }
@@ -809,11 +812,12 @@ namespace Ryujinx.Ava.Systems
                         {
                             Logger.Info?.Print(LogClass.Application, "Loading as XCI.");
 
-                            if (!Device.LoadXci(ApplicationPath, ApplicationId))
+                            if (!Switch.Current.LoadXci(ApplicationPath, ApplicationId))
                             {
-                                Device.Dispose();
+                                Switch.Current.Dispose();
 
-                                return false;
+                                cts.Cancel();
+                                throw new OperationCanceledException(cts.Token);
                             }
 
                             break;
@@ -822,11 +826,12 @@ namespace Ryujinx.Ava.Systems
                         {
                             Logger.Info?.Print(LogClass.Application, "Loading as NCA.");
 
-                            if (!Device.LoadNca(ApplicationPath))
+                            if (!Switch.Current.LoadNca(ApplicationPath))
                             {
-                                Device.Dispose();
+                                Switch.Current?.Dispose();
 
-                                return false;
+                                cts.Cancel();
+                                throw new OperationCanceledException(cts.Token);
                             }
 
                             break;
@@ -836,11 +841,12 @@ namespace Ryujinx.Ava.Systems
                         {
                             Logger.Info?.Print(LogClass.Application, "Loading as NSP.");
 
-                            if (!Device.LoadNsp(ApplicationPath, ApplicationId))
+                            if (!Switch.Current.LoadNsp(ApplicationPath, ApplicationId))
                             {
-                                Device.Dispose();
+                                Switch.Current?.Dispose();
 
-                                return false;
+                                cts.Cancel();
+                                throw new OperationCanceledException(cts.Token);
                             }
 
                             break;
@@ -851,20 +857,22 @@ namespace Ryujinx.Ava.Systems
 
                             try
                             {
-                                if (!Device.LoadProgram(ApplicationPath))
+                                if (!Switch.Current.LoadProgram(ApplicationPath))
                                 {
-                                    Device.Dispose();
+                                    Switch.Current?.Dispose();
 
-                                    return false;
+                                    cts.Cancel();
+                                    throw new OperationCanceledException(cts.Token);
                                 }
                             }
                             catch (ArgumentOutOfRangeException)
                             {
                                 Logger.Error?.Print(LogClass.Application, "The specified file is not supported by Ryujinx.");
 
-                                Device.Dispose();
+                                Switch.Current?.Dispose();
 
-                                return false;
+                                cts.Cancel();
+                                throw new OperationCanceledException(cts.Token);
                             }
 
                             break;
@@ -873,39 +881,57 @@ namespace Ryujinx.Ava.Systems
             }
             else
             {
-                Logger.Warning?.Print(LogClass.Application, "Please specify a valid XCI/NCA/NSP/PFS0/NRO file.");
+                Logger.Warning?.Print(LogClass.Application, "Please specify a valid XCI/NCA/NSP/PFS0/NSO/NRO file.");
 
-                Device.Dispose();
+                Switch.Current?.Dispose();
 
-                return false;
+                cts.Cancel();
+                throw new OperationCanceledException(cts.Token);
             }
 
-            ApplicationLibrary.LoadAndSaveMetaData(Device.Processes.ActiveApplication.ProgramIdText,
+            ApplicationLibrary.LoadAndSaveMetaData(Switch.Current?.Processes.ActiveApplication.ProgramIdText,
                 appMetadata => appMetadata.UpdatePreGame()
             );
+            
             _playTimer.Start();
 
-            return true;
+            if (ConfigurationState.Instance.System.GCLowLatency)
+            {
+                GCSettings.LatencyMode = GCLatencyMode.LowLatency;
+                Logger.Info?.Print(LogClass.Application, "Garbage collector set to low latency mode.");
+            }
         }
 
         internal void Resume()
         {
-            Device?.System.TogglePauseEmulation(false);
+            Switch.Current?.TogglePauseEmulation(false);
 
             _viewModel.IsPaused = false;
             _playTimer.Start();
-            _viewModel.Title = TitleHelper.ActiveApplicationTitle(Device?.Processes.ActiveApplication, Program.Version, !ConfigurationState.Instance.ShowOldUI);
-            Logger.Info?.Print(LogClass.Emulation, "Emulation was resumed");
+            _viewModel.Title = TitleHelper.ActiveApplicationTitle(Switch.Current?.Processes.ActiveApplication, Program.Version, !ConfigurationState.Instance.ShowOldUI);
+            Logger.Info?.Print(LogClass.Emulation, "Emulation was resumed.");
+            
+            if (ConfigurationState.Instance.System.GCLowLatency)
+            {
+                GCSettings.LatencyMode = GCLatencyMode.LowLatency;
+                Logger.Info?.Print(LogClass.Application, "Garbage collector set to low latency mode.");
+            }
         }
 
         internal void Pause()
         {
-            Device?.System.TogglePauseEmulation(true);
+            Switch.Current?.TogglePauseEmulation(true);
 
             _viewModel.IsPaused = true;
             _playTimer.Stop();
-            _viewModel.Title = TitleHelper.ActiveApplicationTitle(Device?.Processes.ActiveApplication, Program.Version, !ConfigurationState.Instance.ShowOldUI, LocaleManager.Instance[LocaleKeys.Paused]);
-            Logger.Info?.Print(LogClass.Emulation, "Emulation was paused");
+            _viewModel.Title = TitleHelper.ActiveApplicationTitle(Switch.Current?.Processes.ActiveApplication, Program.Version, !ConfigurationState.Instance.ShowOldUI, LocaleManager.Instance[LocaleKeys.Paused]);
+            Logger.Info?.Print(LogClass.Emulation, "Emulation was paused.");
+            
+            GCSettings.LatencyMode = GCLatencyMode.Interactive;
+            if (ConfigurationState.Instance.System.GCLowLatency)
+            {
+                Logger.Info?.Print(LogClass.Application, "Garbage collector set to interactive mode.");
+            }
         }
 
         private void InitEmulatedSwitch()
@@ -925,19 +951,24 @@ namespace Ryujinx.Ava.Systems
                 _ => new OpenGLRenderer()
             };
 
+            (DeviceConfig deviceConfig, HorizonConfig horizonConfig) = ConfigurationState.Instance.CreateHleConfiguration();
+
             // Initialize Configuration.
-            Device = new Switch(ConfigurationState.Instance.CreateHleConfiguration()
-                .Configure(
-                    VirtualFileSystem,
-                    _viewModel.LibHacHorizonManager,
-                    ContentManager,
-                    _accountManager,
-                    _userChannelPersistence,
-                    renderer.TryMakeThreaded(ConfigurationState.Instance.Graphics.BackendThreading),
-                    InitializeAudio(),
-                    _viewModel.UiHandler
-                )
+            new Switch(
+                deviceConfig,
+                horizonConfig,
+                VirtualFileSystem,
+                renderer.TryMakeThreaded(ConfigurationState.Instance.Graphics.BackendThreading),
+                _viewModel.UiHandler,
+                InitializeAudio(),
+                CrashEmulatedSwitch
             );
+        }
+
+        private void CrashEmulatedSwitch(string crashMessage)
+        {
+            Stop();
+            _viewModel.UiHandler.DisplayErrorAppletDialog("Crash detected!", $"\nCrash reason:\n\n{crashMessage}\n\nSee the log files for more information.", ["Ok"]);
         }
 
         private static IHardwareDeviceDriver InitializeAudio()
@@ -951,7 +982,7 @@ namespace Ryujinx.Ava.Systems
             ];
 
             if (OperatingSystem.IsMacOS())
-                availableBackends.Insert(0, AudioBackend.AudioToolbox);
+                availableBackends.Insert(0, AudioBackend.AVFoundation);
 
             AudioBackend preferredBackend = ConfigurationState.Instance.System.AudioBackend.Value;
 
@@ -990,7 +1021,7 @@ namespace Ryujinx.Ava.Systems
                 deviceDriver = currentBackend switch
                 {
 #pragma warning disable CA1416 // Platform compatibility is enforced in AppleHardwareDeviceDriver.IsSupported, before any potentially platform-sensitive code can run.
-                    AudioBackend.AudioToolbox => InitializeAudioBackend<AppleHardwareDeviceDriver>(AudioBackend.AudioToolbox, nextBackend),
+                    AudioBackend.AVFoundation => InitializeAudioBackend<AppleHardwareDeviceDriver>(AudioBackend.AVFoundation, nextBackend),
 #pragma warning restore CA1416
                     AudioBackend.SDL3 => InitializeAudioBackend<SDL3HardwareDeviceDriver>(AudioBackend.SDL3, nextBackend),
                     AudioBackend.SoundIo => InitializeAudioBackend<SoundIoHardwareDeviceDriver>(AudioBackend.SoundIo, nextBackend),
@@ -1031,10 +1062,10 @@ namespace Ryujinx.Ava.Systems
         {
             Dispatcher.UIThread.InvokeAsync(() =>
             {
-                if (_viewModel.StartGamesInFullscreen)
+                if (_viewModel.StartGamesInFullscreen && _viewModel.WindowState is not WindowState.FullScreen)
                 {
-                    _viewModel.WindowState = WindowState.FullScreen;
-                    _viewModel.Window.TitleBar.ExtendsContentIntoTitleBar = true;
+                    // Use the view model toggle so decoration ordering matches user toggles.
+                    _viewModel.ToggleFullscreen();
                 }
 
                 if (_viewModel.WindowState is WindowState.FullScreen || _viewModel.StartGamesWithoutUi)
@@ -1043,13 +1074,13 @@ namespace Ryujinx.Ava.Systems
                 }
             });
 
-            _renderer = Device.Gpu.Renderer is ThreadedRenderer tr ? tr.BaseRenderer : Device.Gpu.Renderer;
+            _renderer = Switch.Current?.Gpu.Renderer is ThreadedRenderer tr ? tr.BaseRenderer : Switch.Current?.Gpu.Renderer;
 
             _renderer.ScreenCaptured += Renderer_ScreenCaptured;
 
             (RendererHost.EmbeddedWindow as EmbeddedWindowOpenGL)?.InitializeBackgroundContext(_renderer);
 
-            Device.Gpu.Renderer.Initialize(_glLogLevel);
+            Switch.Current?.Gpu.Renderer.Initialize(_glLogLevel);
 
             _renderer?.Window?.SetAntiAliasing(ConfigurationState.Instance.Graphics.AntiAliasing);
             _renderer?.Window?.SetScalingFilter(ConfigurationState.Instance.Graphics.ScalingFilter);
@@ -1063,51 +1094,58 @@ namespace Ryujinx.Ava.Systems
 
             _chrono.Start();
 
-            Device.Gpu.Renderer.RunLoop(() =>
+            Switch.Current?.Gpu.Renderer.RunLoop(() =>
             {
-                Device.Gpu.SetGpuThread();
-                Device.Gpu.InitializeShaderCache(_gpuCancellationTokenSource.Token);
-
-                _renderer.Window.ChangeVSyncMode(Device.VSyncMode);
-
-                while (_isActive)
+                try
                 {
-                    _ticks += _chrono.ElapsedTicks;
+                    Switch.Current?.Gpu.SetGpuThread();
+                    Switch.Current?.Gpu.InitializeShaderCache(_gpuCancellationTokenSource.Token);
 
-                    _chrono.Restart();
+                    _renderer.Window.ChangeVSyncMode(NvnFlingerService.SurfaceFlinger.VSyncMode);
 
-                    if (Device.WaitFifo())
+                    while (_isActive)
                     {
-                        Device.Statistics.RecordFifoStart();
-                        Device.ProcessFrame();
-                        Device.Statistics.RecordFifoEnd();
-                    }
+                        _ticks += _chrono.ElapsedTicks;
 
-                    while (Device.ConsumeFrameAvailable())
-                    {
-                        if (!_renderingStarted)
+                        _chrono.Restart();
+
+                        if (Switch.Current.WaitFifo())
                         {
-                            _renderingStarted = true;
-                            _viewModel.SwitchToRenderer(false);
-                            InitStatus();
+                            Switch.Current?.Statistics.RecordFifoStart();
+                            Switch.Current?.ProcessFrame();
+                            Switch.Current?.Statistics.RecordFifoEnd();
                         }
 
-                        Device.PresentFrame(() => (RendererHost.EmbeddedWindow as EmbeddedWindowOpenGL)?.SwapBuffers());
-                    }
+                        while (Switch.Current.ConsumeFrameAvailable())
+                        {
+                            if (!_renderingStarted)
+                            {
+                                _renderingStarted = true;
+                                _viewModel.SwitchToRenderer(false);
+                                InitStatus();
+                            }
 
-                    if (_ticks >= _ticksPerFrame)
-                    {
-                        UpdateStatus();
+                            Switch.Current?.PresentFrame(() =>
+                                (RendererHost.EmbeddedWindow as EmbeddedWindowOpenGL)?.SwapBuffers());
+                        }
+
+                        if (_ticks >= _ticksPerFrame)
+                        {
+                            UpdateStatus();
+                        }
                     }
                 }
-
-                // Make sure all commands in the run loop are fully executed before leaving the loop.
-                if (Device.Gpu.Renderer is ThreadedRenderer threaded)
+                finally
                 {
-                    threaded.FlushThreadedCommands();
+                    // Make sure all commands in the run loop are fully executed before leaving the loop.
+                    if (Switch.Current?.Gpu.Renderer is ThreadedRenderer threaded)
+                    {
+                        Logger.Info?.PrintMsg(LogClass.Gpu, "Flushing threaded commands...");
+                        threaded.FlushThreadedCommands();
+                        Logger.Info?.PrintMsg(LogClass.Gpu, "Flushed!");
+                    }
+                    _gpuDoneEvent.Set();
                 }
-
-                _gpuDoneEvent.Set();
             });
 
             (RendererHost.EmbeddedWindow as EmbeddedWindowOpenGL)?.MakeCurrent(true);
@@ -1136,7 +1174,7 @@ namespace Ryujinx.Ava.Systems
         {
             // Run a status update only when a frame is to be drawn. This prevents from updating the ui and wasting a render when no frame is queued.
             string dockedMode = ConfigurationState.Instance.System.EnableDockedMode ? LocaleManager.Instance[LocaleKeys.Docked] : LocaleManager.Instance[LocaleKeys.Handheld];
-            string vSyncMode = Device.VSyncMode.ToString();
+            string vSyncMode = NvnFlingerService.SurfaceFlinger?.VSyncMode.ToString();
 
             UpdateShaderCount();
 
@@ -1147,21 +1185,21 @@ namespace Ryujinx.Ava.Systems
 
             StatusUpdatedEvent?.Invoke(this, new StatusUpdatedEventArgs(
                 vSyncMode,
-                LocaleManager.Instance[LocaleKeys.VolumeShort] + $": {(int)(Device.GetVolume() * 100)}%",
+                LocaleManager.Instance[LocaleKeys.VolumeShort] + $": {(int)(Switch.Current?.GetVolume() * 100)}%",
                 dockedMode,
                 ConfigurationState.Instance.Graphics.AspectRatio.Value.ToText(),
-                Device.System.IsPaused ? LocaleManager.GetUnformatted(LocaleKeys.Paused) : FormatGameFrameRate(),
-                Device.System.IsPaused ? string.Empty : Device.Statistics.FormatFifoPercent(),
+                Switch.Current.IsPaused ? LocaleManager.GetUnformatted(LocaleKeys.Paused) : FormatGameFrameRate(),
+                Switch.Current.IsPaused ? string.Empty : Switch.Current?.Statistics.FormatFifoPercent(),
                 _displayCount));
         }
 
         private string FormatGameFrameRate()
         {
-            string frameRate = Device.Statistics.GetGameFrameRate().ToString("00.00");
-            string frameTime = Device.Statistics.GetGameFrameTime().ToString("00.00");
+            string frameRate = Switch.Current?.Statistics.GetGameFrameRate().ToString("00.00");
+            string frameTime = Switch.Current?.Statistics.GetGameFrameTime().ToString("00.00");
 
-            return Device.TurboMode
-                ? LocaleManager.GetFormatted(LocaleKeys.FpsTurboStatusBarText, frameRate, frameTime, Device.TickScalar)
+            return Switch.Current.TurboMode
+                ? LocaleManager.GetFormatted(LocaleKeys.FpsTurboStatusBarText, frameRate, frameTime, Switch.Current?.TickScalar)
                 : LocaleManager.GetFormatted(LocaleKeys.FpsStatusBarText, frameRate, frameTime);
         }
 
@@ -1234,6 +1272,11 @@ namespace Ryujinx.Ava.Systems
                 return false;
             }
 
+            if (!_viewModel.IsActive)
+            {
+                _inputManager.KeyboardDriver.Clear();
+            }
+
             NpadManager.Update(ConfigurationState.Instance.Graphics.AspectRatio.Value.ToFloat());
 
             if (_viewModel.IsActive)
@@ -1270,7 +1313,7 @@ namespace Ryujinx.Ava.Systems
                 {
                     if (_keyboardInterface.GetKeyboardStateSnapshot().IsPressed(Key.Delete) && _viewModel.WindowState is not WindowState.FullScreen)
                     {
-                        Device.Processes.ActiveApplication.DiskCacheLoadState?.Cancel();
+                        Switch.Current?.Processes.ActiveApplication.DiskCacheLoadState?.Cancel();
                     }
                 });
 
@@ -1279,9 +1322,9 @@ namespace Ryujinx.Ava.Systems
                 if (currentHotkeyState != _prevHotkeyState)
                 {
                     if (ConfigurationState.Instance.Hid.Hotkeys.Value.TurboModeWhileHeld &&
-                        _keyboardInterface.IsPressed((Key)ConfigurationState.Instance.Hid.Hotkeys.Value.TurboMode) != Device.TurboMode)
+                        _keyboardInterface.IsPressed((Key)ConfigurationState.Instance.Hid.Hotkeys.Value.TurboMode) != Switch.Current?.TurboMode)
                     {
-                        Device.ToggleTurbo();
+                        Switch.Current?.ToggleTurbo();
                     }
 
                     switch (currentHotkeyState)
@@ -1290,15 +1333,15 @@ namespace Ryujinx.Ava.Systems
                             VSyncModeToggle();
                             break;
                         case KeyboardHotkeyState.CustomVSyncIntervalDecrement:
-                            _viewModel.CustomVSyncInterval = Device.DecrementCustomVSyncInterval();
+                            _viewModel.CustomVSyncInterval = NvnFlingerService.SurfaceFlinger.DecrementCustomVSyncInterval();
                             break;
                         case KeyboardHotkeyState.CustomVSyncIntervalIncrement:
-                            _viewModel.CustomVSyncInterval = Device.IncrementCustomVSyncInterval();
+                            _viewModel.CustomVSyncInterval = NvnFlingerService.SurfaceFlinger.IncrementCustomVSyncInterval();
                             break;
                         case KeyboardHotkeyState.TurboMode:
                             if (!ConfigurationState.Instance.Hid.Hotkeys.Value.TurboModeWhileHeld)
                             {
-                                Device.ToggleTurbo();
+                                Switch.Current?.ToggleTurbo();
                             }
 
                             break;
@@ -1320,17 +1363,17 @@ namespace Ryujinx.Ava.Systems
 
                             break;
                         case KeyboardHotkeyState.ToggleMute:
-                            if (Device.IsAudioMuted())
+                            if (Switch.Current.IsAudioMuted())
                             {
-                                Device.SetVolume(_viewModel.VolumeBeforeMute);
+                                Switch.Current?.SetVolume(_viewModel.VolumeBeforeMute);
                             }
                             else
                             {
-                                _viewModel.VolumeBeforeMute = Device.GetVolume();
-                                Device.SetVolume(0);
+                                _viewModel.VolumeBeforeMute = Switch.Current.GetVolume();
+                                Switch.Current?.SetVolume(0);
                             }
 
-                            _viewModel.Volume = Device.GetVolume();
+                            _viewModel.Volume = Switch.Current.GetVolume();
                             break;
                         case KeyboardHotkeyState.ResScaleUp:
                             GraphicsConfig.ResScale = GraphicsConfig.ResScale % MaxResolutionScale + 1;
@@ -1340,16 +1383,16 @@ namespace Ryujinx.Ava.Systems
                             (MaxResolutionScale + GraphicsConfig.ResScale - 2) % MaxResolutionScale + 1;
                             break;
                         case KeyboardHotkeyState.VolumeUp:
-                            _newVolume = MathF.Round((Device.GetVolume() + VolumeDelta), 2);
-                            Device.SetVolume(_newVolume);
+                            _newVolume = MathF.Round((Switch.Current.GetVolume() + VolumeDelta), 2);
+                            Switch.Current?.SetVolume(_newVolume);
 
-                            _viewModel.Volume = Device.GetVolume();
+                            _viewModel.Volume = Switch.Current.GetVolume();
                             break;
                         case KeyboardHotkeyState.VolumeDown:
-                            _newVolume = MathF.Round((Device.GetVolume() - VolumeDelta), 2);
-                            Device.SetVolume(_newVolume);
+                            _newVolume = MathF.Round((Switch.Current.GetVolume() - VolumeDelta), 2);
+                            Switch.Current?.SetVolume(_newVolume);
 
-                            _viewModel.Volume = Device.GetVolume();
+                            _viewModel.Volume = Switch.Current.GetVolume();
                             break;
                         case KeyboardHotkeyState.None:
                             (_keyboardInterface as AvaloniaKeyboard).Clear();
@@ -1376,10 +1419,10 @@ namespace Ryujinx.Ava.Systems
 
             if (!hasTouch)
             {
-                Device.Hid.Touchscreen.Update();
+                HidService.HidImpl?.Touchscreen.Update();
             }
 
-            Device.Hid.DebugPad.Update();
+            HidService.HidImpl?.DebugPad.Update();
 
             return true;
         }

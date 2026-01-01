@@ -47,7 +47,8 @@ namespace Ryujinx.Graphics.Vulkan
             "VK_KHR_8bit_storage",
             "VK_KHR_maintenance2",
             "VK_EXT_attachment_feedback_loop_layout",
-            "VK_EXT_attachment_feedback_loop_dynamic_state"
+            "VK_EXT_attachment_feedback_loop_dynamic_state",
+            "VK_EXT_pipeline_creation_cache_control"
         ];
 
         private static readonly string[] _requiredExtensions =
@@ -384,6 +385,17 @@ namespace Ryujinx.Graphics.Vulkan
                 features2.PNext = &supportedFeaturesDynamicAttachmentFeedbackLoopLayout;
             }
 
+            PhysicalDevicePipelineCreationCacheControlFeaturesEXT supportedFeaturesPipelineCreationCacheControl = new()
+            {
+                SType = StructureType.PhysicalDevicePipelineCreationCacheControlFeaturesExt,
+                PNext = features2.PNext,
+            };
+
+            if (physicalDevice.IsDeviceExtensionPresent("VK_EXT_pipeline_creation_cache_control"))
+            {
+                features2.PNext = &supportedFeaturesPipelineCreationCacheControl;
+            }
+
             PhysicalDeviceVulkan12Features supportedPhysicalDeviceVulkan12Features = new()
             {
                 SType = StructureType.PhysicalDeviceVulkan12Features,
@@ -494,6 +506,8 @@ namespace Ryujinx.Graphics.Vulkan
                 UniformBufferStandardLayout = supportedPhysicalDeviceVulkan12Features.UniformBufferStandardLayout,
                 UniformAndStorageBuffer8BitAccess = supportedPhysicalDeviceVulkan12Features.UniformAndStorageBuffer8BitAccess,
                 StorageBuffer8BitAccess = supportedPhysicalDeviceVulkan12Features.StorageBuffer8BitAccess,
+                ShaderSampledImageArrayNonUniformIndexing = supportedPhysicalDeviceVulkan12Features.ShaderSampledImageArrayNonUniformIndexing,
+                ShaderStorageImageArrayNonUniformIndexing = supportedPhysicalDeviceVulkan12Features.ShaderStorageImageArrayNonUniformIndexing,
             };
 
             pExtendedFeatures = &featuresVk12;
@@ -586,6 +600,21 @@ namespace Ryujinx.Graphics.Vulkan
                 };
 
                 pExtendedFeatures = &featuresDynamicAttachmentFeedbackLoopLayout;
+            }
+
+            PhysicalDevicePipelineCreationCacheControlFeaturesEXT featuresPipelineCreationCacheControl;
+
+            if (physicalDevice.IsDeviceExtensionPresent("VK_EXT_pipeline_creation_cache_control") &&
+                supportedFeaturesPipelineCreationCacheControl.PipelineCreationCacheControl)
+            {
+                featuresPipelineCreationCacheControl = new()
+                {
+                    SType = StructureType.PhysicalDevicePipelineCreationCacheControlFeaturesExt,
+                    PNext = pExtendedFeatures,
+                    PipelineCreationCacheControl = true,
+                };
+
+                pExtendedFeatures = &featuresPipelineCreationCacheControl;
             }
 
             string[] enabledExtensions = _requiredExtensions.Union(_desirableExtensions.Intersect(physicalDevice.DeviceExtensions)).ToArray();

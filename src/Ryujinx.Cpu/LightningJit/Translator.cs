@@ -1,5 +1,6 @@
 using ARMeilleure.Common;
 using ARMeilleure.Memory;
+using Ryujinx.Memory;
 using Ryujinx.Cpu.Jit;
 using Ryujinx.Cpu.LightningJit.Cache;
 using Ryujinx.Cpu.LightningJit.CodeGen.Arm64;
@@ -13,21 +14,26 @@ using System.Threading;
 
 namespace Ryujinx.Cpu.LightningJit
 {
-    class Translator : IDisposable
+    public class Translator : IDisposable
     {
+        [ThreadStatic] 
+        private static Translator _translator;
+        
         // Should be enabled on platforms that enforce W^X.
-        private static bool IsNoWxPlatform => false;
+        private static bool IsNoWxPlatform => OperatingSystem.IsIOS();
 
         private readonly ConcurrentQueue<KeyValuePair<ulong, TranslatedFunction>> _oldFuncs;
+        private readonly JitCache _jitCache;
         private readonly NoWxCache _noWxCache;
+        private readonly DualMappedNoWxCache _dualMappedNoWxCache;
         private bool _disposed;
 
         internal TranslatorCache<TranslatedFunction> Functions { get; }
-        internal AddressTable<ulong> FunctionTable { get; }
+        internal IAddressTable<ulong> FunctionTable { get; }
         internal TranslatorStubs Stubs { get; }
         internal IMemoryManager Memory { get; }
 
-        public Translator(IMemoryManager memory, AddressTable<ulong> functionTable)
+        public Translator(IMemoryManager memory, IAddressTable<ulong> functionTable)
         {
             Memory = memory;
 
@@ -35,16 +41,27 @@ namespace Ryujinx.Cpu.LightningJit
 
             if (IsNoWxPlatform)
             {
-                _noWxCache = new(new JitMemoryAllocator(), CreateStackWalker(), this);
+                if (MemoryBlock.DualMappedEnabled())
+                { 
+#pragma warning disable CA1416 // iOS checking is handled in MemoryBlock.DualMappedEnabled() 
+                    DualMappedNoWxCache.InitMemoryCache();
+                    _dualMappedNoWxCache = new(this);
+#pragma warning disable CA1416
+                }
+                else 
+                {
+                    _noWxCache = new(new JitMemoryAllocator(), CreateStackWalker(), this);
+                }
             }
             else
             {
-                JitCache.Initialize(new JitMemoryAllocator(forJit: true));
+                _jitCache = new(new JitMemoryAllocator(forJit: true));
             }
 
             Functions = new TranslatorCache<TranslatedFunction>();
             FunctionTable = functionTable;
-            Stubs = new TranslatorStubs(FunctionTable, _noWxCache);
+            
+            Stubs = new TranslatorStubs(_jitCache, FunctionTable, _noWxCache);
 
             FunctionTable.Fill = (ulong)Stubs.SlowDispatchStub;
 
@@ -68,6 +85,8 @@ namespace Ryujinx.Cpu.LightningJit
 
         public void Execute(State.ExecutionContext context, ulong address)
         {
+            _translator = this;
+            
             ObjectDisposedException.ThrowIf(_disposed, this);
 
             NativeInterface.RegisterThread(context, Memory, this);
@@ -77,14 +96,47 @@ namespace Ryujinx.Cpu.LightningJit
             NativeInterface.UnregisterThread();
             _noWxCache?.ClearEntireThreadLocalCache();
         }
+        
+        public static bool TryForceFinishExecution()
+        {
+            if (_translator is null)
+            {
+                return false;
+            }
+            
+            NativeInterface.UnregisterThread();
+            _translator._noWxCache?.ClearEntireThreadLocalCache();
+
+            return true;
+        }
 
         internal nint GetOrTranslatePointer(nint framePointer, ulong address, ExecutionMode mode)
         {
             if (_noWxCache != null)
             {
+                if (_noWxCache.TryGetCachedFunction(address, out nint funcPtr))
+                {
+                    return funcPtr;
+                }
+
                 CompiledFunction func = Compile(address, mode);
 
                 return _noWxCache.Map(framePointer, func.Code, address, (ulong)func.GuestCodeLength);
+            } 
+            else if (_dualMappedNoWxCache != null) 
+            {
+#pragma warning disable CA1416
+                if (_dualMappedNoWxCache.TryGetCachedFunction(address, out nint funcPtr))
+                {
+                    return funcPtr;
+                }
+#pragma warning restore CA1416
+
+                CompiledFunction func = Compile(address, mode);
+
+#pragma warning disable CA1416
+                return _dualMappedNoWxCache.Map(func.Code, address, (ulong)func.GuestCodeLength);
+#pragma warning restore CA1416
             }
 
             return GetOrTranslate(address, mode).FuncPointer;
@@ -100,7 +152,7 @@ namespace Ryujinx.Cpu.LightningJit
 
                 if (oldFunc != func)
                 {
-                    JitCache.Unmap(func.FuncPointer);
+                    _jitCache.Unmap(func.FuncPointer);
                     func = oldFunc;
                 }
 
@@ -121,7 +173,7 @@ namespace Ryujinx.Cpu.LightningJit
         private TranslatedFunction Translate(ulong address, ExecutionMode mode)
         {
             CompiledFunction func = Compile(address, mode);
-            nint funcPointer = JitCache.Map(func.Code);
+            nint funcPointer = _jitCache.Map(func.Code);
 
             return new TranslatedFunction(funcPointer, (ulong)func.GuestCodeLength);
         }
@@ -164,14 +216,14 @@ namespace Ryujinx.Cpu.LightningJit
 
             foreach (TranslatedFunction func in functions)
             {
-                JitCache.Unmap(func.FuncPointer);
+                _jitCache.Unmap(func.FuncPointer);
             }
 
             Functions.Clear();
 
             while (_oldFuncs.TryDequeue(out KeyValuePair<ulong, TranslatedFunction> kv))
             {
-                JitCache.Unmap(kv.Value.FuncPointer);
+                _jitCache.Unmap(kv.Value.FuncPointer);
             }
         }
 
@@ -185,9 +237,16 @@ namespace Ryujinx.Cpu.LightningJit
                     {
                         _noWxCache.Dispose();
                     }
+                    if (_dualMappedNoWxCache != null) 
+                    {
+#pragma warning disable CA1416
+                        _dualMappedNoWxCache.Dispose();
+#pragma warning disable CA1416
+                    }
                     else
                     {
                         ClearJitCache();
+                        _jitCache.Dispose();
                     }
 
                     Stubs.Dispose();

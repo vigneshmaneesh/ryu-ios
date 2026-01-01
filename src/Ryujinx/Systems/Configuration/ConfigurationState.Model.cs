@@ -11,6 +11,9 @@ using Ryujinx.Common.Helper;
 using Ryujinx.Common.Logging;
 using Ryujinx.Common.Utilities;
 using Ryujinx.HLE;
+using Ryujinx.Horizon;
+using Ryujinx.Horizon.Common;
+using Ryujinx.Horizon.Kernel.Memory;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -191,6 +194,16 @@ namespace Ryujinx.Ava.Systems.Configuration
             /// </summary>
             public ReactiveObject<bool> IsAscendingOrder { get; private set; }
 
+            /// <summary>
+            /// Show Dynamic Input Swap first-use warning
+            /// </summary>
+            public ReactiveObject<bool> ShowDynamicInputSwapWarning { get; private set; }
+
+            /// <summary>
+            /// Pause emulation while scanning Amiibo
+            /// </summary>
+            public ReactiveObject<bool> PauseEmulationWhileScanningAmiibo { get; private set; }
+
             public UISection()
             {
                 GuiColumns = new Columns();
@@ -210,6 +223,10 @@ namespace Ryujinx.Ava.Systems.Configuration
                 LanguageCode = new ReactiveObject<string>();
                 ShowConsole = new ReactiveObject<bool>();
                 ShowConsole.Event += static (_, e) => ConsoleHelper.SetConsoleWindowState(e.NewValue);
+                ShowDynamicInputSwapWarning = new ReactiveObject<bool>();
+                ShowDynamicInputSwapWarning.Value = true;
+                PauseEmulationWhileScanningAmiibo = new ReactiveObject<bool>();
+                PauseEmulationWhileScanningAmiibo.Value = true;
             }
         }
 
@@ -257,6 +274,11 @@ namespace Ryujinx.Ava.Systems.Configuration
             /// Enables printing FS access log messages
             /// </summary>
             public ReactiveObject<bool> EnableFsAccessLog { get; private set; }
+            
+            /// <summary>
+            /// Enables printing network log messages
+            /// </summary>
+            public ReactiveObject<bool> EnableNetLog { get; private set; }
 
             /// <summary>
             /// Enables log messages from Avalonia
@@ -289,6 +311,7 @@ namespace Ryujinx.Ava.Systems.Configuration
                 EnableTrace = new ReactiveObject<bool>();
                 EnableGuest = new ReactiveObject<bool>();
                 EnableFsAccessLog = new ReactiveObject<bool>();
+                EnableNetLog = new ReactiveObject<bool>();
                 EnableAvaloniaLog = new ReactiveObject<bool>();
                 FilteredClasses = new ReactiveObject<LogClass[]>();
                 EnableFileLog = new ReactiveObject<bool>();
@@ -411,6 +434,11 @@ namespace Ryujinx.Ava.Systems.Configuration
             /// Uses Hypervisor over JIT if available
             /// </summary>
             public ReactiveObject<bool> UseHypervisor { get; private set; }
+            
+            /// <summary>
+            /// Enable or disable low-latency garbage collection
+            /// </summary>
+            public ReactiveObject<bool> GCLowLatency { get; private set; }
 
             public SystemSection()
             {
@@ -438,10 +466,10 @@ namespace Ryujinx.Ava.Systems.Configuration
                 TickScalar.LogChangesToValue(nameof(TickScalar));
                 TickScalar.Event += (_, evnt) =>
                 {
-                    if (Switch.Shared is null)
+                    if (Switch.Current is null)
                         return;
 
-                    Switch.Shared.Configuration.TickScalar = evnt.NewValue;
+                    Switch.Current.System.Config.TickScalar = evnt.NewValue;
                 };
                 EnableInternetAccess = new ReactiveObject<bool>();
                 EnableInternetAccess.LogChangesToValue(nameof(EnableInternetAccess));
@@ -465,6 +493,8 @@ namespace Ryujinx.Ava.Systems.Configuration
                 AudioVolume.LogChangesToValue(nameof(AudioVolume));
                 UseHypervisor = new ReactiveObject<bool>();
                 UseHypervisor.LogChangesToValue(nameof(UseHypervisor));
+                GCLowLatency = new ReactiveObject<bool>();
+                GCLowLatency.LogChangesToValue(nameof(GCLowLatency));
             }
         }
 
@@ -501,6 +531,19 @@ namespace Ryujinx.Ava.Systems.Configuration
             public ReactiveObject<List<InputConfig>> InputConfig { get; private set; }
 
             /// <summary>
+            /// Player-level input routing assignments.
+            /// NOTE: This keeps dynamic input swap and multi-device ownership attached to the player,
+            /// not to the currently edited keyboard/controller profile.
+            /// </summary>
+            public ReactiveObject<List<PlayerInputAssignment>> PlayerInputAssignments { get; private set; }
+
+            /// <summary>
+            /// Whether to allow mapping the same input device to multiple players.
+            /// This is a global setting shared across all players.
+            /// </summary>
+            public ReactiveObject<bool> AllowDuplicateDeviceAssignment { get; private set; }
+
+            /// <summary>
             /// The speed of spectrum cycling for the Rainbow LED feature.
             /// </summary>
             public ReactiveObject<float> RainbowSpeed { get; }
@@ -512,6 +555,8 @@ namespace Ryujinx.Ava.Systems.Configuration
                 DisableInputWhenOutOfFocus = new ReactiveObject<bool>();
                 Hotkeys = new ReactiveObject<KeyboardHotkeys>();
                 InputConfig = new ReactiveObject<List<InputConfig>>();
+                PlayerInputAssignments = new ReactiveObject<List<PlayerInputAssignment>>();
+                AllowDuplicateDeviceAssignment = new ReactiveObject<bool>();
                 RainbowSpeed = new ReactiveObject<float>();
                 RainbowSpeed.Event += (_, args) => Rainbow.Speed = args.NewValue;
             }
@@ -913,38 +958,38 @@ namespace Ryujinx.Ava.Systems.Configuration
             EnableHardwareAcceleration = new ReactiveObject<bool>();
         }
 
-        public HleConfiguration CreateHleConfiguration() =>
-            new(
-                System.DramSize,
-                System.Language.Value.Horizon,
-                System.Region.Value.Horizon,
-                Graphics.VSyncMode,
-                System.EnableDockedMode,
-                System.EnablePtc,
-                System.TickScalar,
-                System.EnableInternetAccess,
-                System.EnableFsIntegrityChecks
-                    ? IntegrityCheckLevel.ErrorOnInvalid
-                    : IntegrityCheckLevel.None,
-                System.FsGlobalAccessLogMode,
-                System.MatchSystemTime
-                    ? 0
-                    : System.SystemTimeOffset,
-                System.TimeZone,
-                System.MemoryManagerMode,
-                System.IgnoreMissingServices,
-                Graphics.AspectRatio,
-                System.AudioVolume,
-                System.UseHypervisor,
-                Multiplayer.LanInterfaceId,
-                Multiplayer.Mode,
-                Multiplayer.DisableP2p,
-                Multiplayer.LdnPassphrase,
-                Multiplayer.GetLdnServer(),
-                Debug.EnableGdbStub,
-                Debug.GdbStubPort,
-                Debug.DebuggerSuspendOnStart,
-                Graphics.CustomVSyncInterval,
-                Hacks.ShowDirtyHacks ? Hacks.EnabledHacks : null);
+        public (DeviceConfig, HorizonConfig) CreateHleConfiguration() =>
+            (
+                new(
+                    System.DramSize,
+                    System.MemoryManagerMode,
+                    System.EnablePtc,
+                    Debug.EnableGdbStub,
+                    Debug.GdbStubPort,
+                    System.UseHypervisor,
+                    System.EnableFsIntegrityChecks
+                        ? IntegrityCheckLevel.ErrorOnInvalid
+                        : IntegrityCheckLevel.None,
+                    System.EnableInternetAccess,
+                    Multiplayer.Mode,
+                    Multiplayer.GetLdnServer(),
+                    System.TimeZone,
+                    System.MatchSystemTime ? 0 : System.SystemTimeOffset,
+                    System.Language.Value.Horizon,
+                    System.Region.Value.Horizon,
+                    System.EnableDockedMode,
+                    System.FsGlobalAccessLogMode,
+                    Hacks.ShowDirtyHacks ? Hacks.EnabledHacks : Array.Empty<ulong>()),
+                new (
+                    System.IgnoreMissingServices,
+                    Debug.DebuggerSuspendOnStart,
+                    Multiplayer.LanInterfaceId,
+                    Multiplayer.LdnPassphrase,
+                    Multiplayer.DisableP2p,
+                    Graphics.AspectRatio,
+                    Graphics.VSyncMode,
+                    Graphics.CustomVSyncInterval,
+                    System.TickScalar,
+                    System.AudioVolume));
     }
 }
