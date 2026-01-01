@@ -1,5 +1,6 @@
 using ARMeilleure.Common;
 using ARMeilleure.Memory;
+using Ryujinx.Memory;
 using Ryujinx.Cpu.Jit;
 using Ryujinx.Cpu.LightningJit.Cache;
 using Ryujinx.Cpu.LightningJit.CodeGen.Arm64;
@@ -13,13 +14,37 @@ using System.Threading;
 
 namespace Ryujinx.Cpu.LightningJit
 {
+    public class DualMappedMemory 
+    {
+        private static bool initialized = false;
+
+        public static bool InitMemoryCache()
+        {
+            if (!MemoryBlock.DualMappedEnabled()) 
+                return true;
+
+            if (initialized)
+                return true;
+
+            try 
+            {
+                DualMappedNoWxCache.InitMemoryCache();
+                NativeSignalHandler.InitializeSignalHandler();
+                
+                initialized = true;
+                return true;
+            } catch { return initialized; } 
+        }
+    }
+
     class Translator : IDisposable
     {
         // Should be enabled on platforms that enforce W^X.
-        private static bool IsNoWxPlatform => false;
+        private static bool IsNoWxPlatform => OperatingSystem.IsIOS();
 
         private readonly ConcurrentQueue<KeyValuePair<ulong, TranslatedFunction>> _oldFuncs;
         private readonly NoWxCache _noWxCache;
+        private readonly DualMappedNoWxCache _dualMappedNoWxCache;
         private bool _disposed;
 
         internal TranslatorCache<TranslatedFunction> Functions { get; }
@@ -35,7 +60,17 @@ namespace Ryujinx.Cpu.LightningJit
 
             if (IsNoWxPlatform)
             {
-                _noWxCache = new(new JitMemoryAllocator(), CreateStackWalker(), this);
+                if (MemoryBlock.DualMappedEnabled())
+                { 
+#pragma warning disable CA1416 // iOS checking is handled in MemoryBlock.DualMappedEnabled() 
+                    DualMappedNoWxCache.InitMemoryCache();
+                    _dualMappedNoWxCache = new(this);
+#pragma warning disable CA1416
+                }
+                else 
+                {
+                    _noWxCache = new(new JitMemoryAllocator(), CreateStackWalker(), this);
+                }
             }
             else
             {
@@ -44,7 +79,7 @@ namespace Ryujinx.Cpu.LightningJit
 
             Functions = new TranslatorCache<TranslatedFunction>();
             FunctionTable = functionTable;
-            Stubs = new TranslatorStubs(FunctionTable, _noWxCache);
+            Stubs = _dualMappedNoWxCache == null ? new TranslatorStubs(FunctionTable, _noWxCache) : new TranslatorStubs(FunctionTable, _dualMappedNoWxCache);
 
             FunctionTable.Fill = (ulong)Stubs.SlowDispatchStub;
 
@@ -82,9 +117,29 @@ namespace Ryujinx.Cpu.LightningJit
         {
             if (_noWxCache != null)
             {
+                if (_noWxCache.TryGetCachedFunction(address, out nint funcPtr))
+                {
+                    return funcPtr;
+                }
+
                 CompiledFunction func = Compile(address, mode);
 
                 return _noWxCache.Map(framePointer, func.Code, address, (ulong)func.GuestCodeLength);
+            } 
+            else if (_dualMappedNoWxCache != null) 
+            {
+#pragma warning disable CA1416
+                if (_dualMappedNoWxCache.TryGetCachedFunction(address, out nint funcPtr))
+                {
+                    return funcPtr;
+                }
+#pragma warning restore CA1416
+
+                CompiledFunction func = Compile(address, mode);
+
+#pragma warning disable CA1416
+                return _dualMappedNoWxCache.Map(func.Code, address, (ulong)func.GuestCodeLength);
+#pragma warning restore CA1416
             }
 
             return GetOrTranslate(address, mode).FuncPointer;
@@ -184,6 +239,12 @@ namespace Ryujinx.Cpu.LightningJit
                     if (_noWxCache != null)
                     {
                         _noWxCache.Dispose();
+                    }
+                    if (_dualMappedNoWxCache != null) 
+                    {
+#pragma warning disable CA1416
+                        _dualMappedNoWxCache.Dispose();
+#pragma warning disable CA1416
                     }
                     else
                     {

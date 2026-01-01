@@ -7,9 +7,11 @@ using System.Runtime.Versioning;
 namespace Ryujinx.Graphics.Vulkan.MoltenVK
 {
     [SupportedOSPlatform("macos")]
+    [SupportedOSPlatform("ios")]
     public static partial class MVKInitialization
     {
         private const string VulkanLib = "libvulkan.dylib";
+        private const uint MaxActiveMetalCommandBuffersPerQueue = 32;
 
         [LibraryImport("libMoltenVK.dylib")]
         private static partial Result vkGetMoltenVKConfigurationMVK(nint unusedInstance, out MVKConfiguration config, in nint configSize);
@@ -23,10 +25,14 @@ namespace Ryujinx.Graphics.Vulkan.MoltenVK
 
             vkGetMoltenVKConfigurationMVK(nint.Zero, out MVKConfiguration config, configSize);
 
-            config.UseMetalArgumentBuffers = true;
+            // Handled by Environment Variables.
+            // config.UseMetalArgumentBuffers = true;
+            config.FastMathEnabled = true;
 
             config.SemaphoreSupportStyle = MVKVkSemaphoreSupportStyle.MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE_SINGLE_QUEUE;
             config.SynchronousQueueSubmits = false;
+            config.PresentWithCommandBuffer = true;
+            config.MaxActiveMetalCommandBuffersPerQueue = MaxActiveMetalCommandBuffersPerQueue;
 
             config.ResumeLostDevice = true;
 
