@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 
 namespace Ryujinx.Horizon.Sdk.Sf.Hipc
 {
-    ref struct HipcMessage
+    public ref struct HipcMessage
     {
         public const int AutoReceiveStatic = byte.MaxValue;
 
@@ -74,7 +74,8 @@ namespace Ryujinx.Horizon.Sdk.Sf.Hipc
             int sendStaticCount,
             int dataWordsCount,
             int copyHandlesCount,
-            int moveHandlesCount)
+            int moveHandlesCount,
+            int type = 0)
         {
             return WriteMessage(destination, new HipcMetadata
             {
@@ -82,6 +83,7 @@ namespace Ryujinx.Horizon.Sdk.Sf.Hipc
                 DataWordsCount = dataWordsCount,
                 CopyHandlesCount = copyHandlesCount,
                 MoveHandlesCount = moveHandlesCount,
+                Type = type
             });
         }
 
@@ -186,13 +188,17 @@ namespace Ryujinx.Horizon.Sdk.Sf.Hipc
             if (meta.DataWordsCount != 0)
             {
                 int dataOffset = initialLength - data.Length;
-                int dataOffsetAligned = BitUtils.AlignUp(dataOffset, 0x10);
-                int padding = (dataOffsetAligned - dataOffset) / sizeof(uint);
+                int padding = 0;
 
-                dataWords = MemoryMarshal.Cast<byte, uint>(data)[padding..meta.DataWordsCount];
-                dataWordsPadded = MemoryMarshal.Cast<byte, uint>(data)[..meta.DataWordsCount];
+                if (meta.Type < 0x10)
+                {
+                    int dataOffsetAligned = BitUtils.AlignUp(dataOffset, 0x10);
+                    padding = (dataOffsetAligned - dataOffset) / sizeof(uint);
+                }
 
-                data = data[(meta.DataWordsCount * sizeof(uint))..];
+                dataWords = MemoryMarshal.Cast<byte, uint>(data)[padding..(meta.DataWordsCount)];
+                dataWordsPadded = MemoryMarshal.Cast<byte, uint>(data)[..(meta.DataWordsCount)];
+                data = data[((meta.DataWordsCount) * sizeof(uint))..];
             }
 
             Span<HipcReceiveListEntry> receiveList = Span<HipcReceiveListEntry>.Empty;

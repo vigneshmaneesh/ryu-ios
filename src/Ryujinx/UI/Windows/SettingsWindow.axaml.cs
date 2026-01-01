@@ -3,7 +3,8 @@ using FluentAvalonia.UI.Controls;
 using Ryujinx.Ava.Common.Locale;
 using Ryujinx.Ava.Systems.Configuration;
 using Ryujinx.Ava.UI.ViewModels;
-using Ryujinx.HLE.FileSystem;
+using Ryujinx.Horizon.Sdk.Fssrv.Impl;
+using Ryujinx.Horizon.Sdk.Ncm.Impl;
 using Ryujinx.Input;
 using System;
 using System.Linq;
@@ -14,11 +15,11 @@ namespace Ryujinx.Ava.UI.Windows
     {
         internal readonly SettingsViewModel ViewModel;
 
-        public SettingsWindow(VirtualFileSystem virtualFileSystem, ContentManager contentManager) : base(true)
+        public SettingsWindow(VirtualFileSystem virtualFileSystem) : base(true)
         {
             Title = RyujinxApp.FormatTitle(LocaleKeys.Settings);
 
-            DataContext = ViewModel = new SettingsViewModel(virtualFileSystem, contentManager);
+            DataContext = ViewModel = new SettingsViewModel(virtualFileSystem);
 
             ViewModel.CloseWindow += Close;
             ViewModel.SaveSettingsEvent += SaveSettings;
@@ -27,8 +28,8 @@ namespace Ryujinx.Ava.UI.Windows
 
             NavPanel.PaneDisplayMode =
                 ConfigurationState.Instance.ShowOldUI
-                    ? NavigationViewPaneDisplayMode.Left
-                    : NavigationViewPaneDisplayMode.Top;
+                    ? FANavigationViewPaneDisplayMode.Left
+                    : FANavigationViewPaneDisplayMode.Top;
 
             Height = ConfigurationState.Instance.ShowOldUI
                 ? 906
@@ -62,9 +63,9 @@ namespace Ryujinx.Ava.UI.Windows
             NavPanel.SelectedItem = NavPanel.MenuItems.ElementAt(0);
         }
 
-        private void NavPanelOnSelectionChanged(object sender, NavigationViewSelectionChangedEventArgs e)
+        private void NavPanelOnSelectionChanged(object sender, FANavigationViewSelectionChangedEventArgs e)
         {
-            if (e.SelectedItem is NavigationViewItem navItem && navItem.Tag is not null)
+            if (e.SelectedItem is FANavigationViewItem navItem && navItem.Tag is not null)
             {
                 switch (navItem.Tag.ToString())
                 {

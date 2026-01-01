@@ -8,10 +8,10 @@ namespace ARMeilleure.Translation.Cache
     {
         private readonly struct MemoryBlock : IComparable<MemoryBlock>
         {
-            public int Offset { get; }
-            public int Size { get; }
+            public long Offset { get; }
+            public long Size { get; }
 
-            public MemoryBlock(int offset, int size)
+            public MemoryBlock(long offset, long size)
             {
                 Offset = offset;
                 Size = size;
@@ -22,15 +22,34 @@ namespace ARMeilleure.Translation.Cache
                 return Offset.CompareTo(other.Offset);
             }
         }
+        
+        private readonly long _regionSize;
+        private int _regionCount;
 
         private readonly List<MemoryBlock> _blocks = [];
 
-        public CacheMemoryAllocator(int capacity)
+        public CacheMemoryAllocator(long regionSize, int initialRegionCount = 1)
         {
-            _blocks.Add(new MemoryBlock(0, capacity));
+            _regionCount = 0;
+            _regionSize = regionSize;
+            
+            for (; initialRegionCount > 0; initialRegionCount--)
+            {
+                _blocks.Add(new MemoryBlock(_regionSize * _regionCount, _regionSize));
+                _regionCount++;
+            }
         }
 
-        public int Allocate(int size)
+        public void AddNewBlocks(int count)
+        {
+            for (; count > 0; count--)
+            {
+                _blocks.Add(new MemoryBlock(_regionSize * _regionCount, _regionSize));
+                _regionCount++;
+            }
+        }
+
+        public long Allocate(long size)
         {
             for (int i = 0; i < _blocks.Count; i++)
             {
@@ -52,7 +71,7 @@ namespace ARMeilleure.Translation.Cache
             return -1;
         }
 
-        public void Free(int offset, int size)
+        public void Free(long offset, long size)
         {
             Insert(new MemoryBlock(offset, size));
         }
@@ -65,12 +84,13 @@ namespace ARMeilleure.Translation.Cache
             {
                 index = ~index;
             }
+            
+            long endOffs = block.Offset + block.Size;
 
-            if (index < _blocks.Count)
+            // Don't merge blocks from different allocations
+            if (index < _blocks.Count && endOffs % _regionSize != 0)
             {
                 MemoryBlock next = _blocks[index];
-
-                int endOffs = block.Offset + block.Size;
 
                 if (next.Offset == endOffs)
                 {
@@ -79,7 +99,8 @@ namespace ARMeilleure.Translation.Cache
                 }
             }
 
-            if (index > 0)
+            // Don't merge blocks from different allocations
+            if (index > 0 && block.Offset % _regionSize != 0)
             {
                 MemoryBlock prev = _blocks[index - 1];
 
