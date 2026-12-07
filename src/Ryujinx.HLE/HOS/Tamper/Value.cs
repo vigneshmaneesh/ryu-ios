@@ -2,7 +2,7 @@ using Ryujinx.HLE.HOS.Tamper.Operations;
 
 namespace Ryujinx.HLE.HOS.Tamper
 {
-    class Value<TP> : IOperand where TP : unmanaged, System.Numerics.IBinaryInteger<TP>
+    class Value<TP> : IOperand where TP : unmanaged
     {
         private TP _value;
 
@@ -11,14 +11,14 @@ namespace Ryujinx.HLE.HOS.Tamper
             _value = value;
         }
 
-        public T Get<T>() where T : unmanaged, System.Numerics.IBinaryInteger<T>
+        public T Get<T>() where T : unmanaged
         {
-            return T.CreateTruncating(_value);
+            return (T)(dynamic)_value;
         }
 
-        public void Set<T>(T value) where T : unmanaged, System.Numerics.IBinaryInteger<T>
+        public void Set<T>(T value) where T : unmanaged
         {
-            _value = TP.CreateTruncating(value);
+            _value = (TP)(dynamic)value;
         }
     }
 }

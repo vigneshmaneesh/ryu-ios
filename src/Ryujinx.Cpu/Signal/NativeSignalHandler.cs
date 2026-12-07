@@ -53,7 +53,7 @@ namespace Ryujinx.Cpu.Signal
         public SignalHandlerRangeArray Ranges;
     }
 
-    static class NativeSignalHandler
+    public static class NativeSignalHandler
     {
         private static readonly nint _handlerConfig;
         private static nint _signalHandlerPtr;
@@ -89,7 +89,7 @@ namespace Ryujinx.Cpu.Signal
 
                 ref SignalHandlerConfig config = ref GetConfigRef();
 
-                if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+                if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
                 {
                     _signalHandlerPtr = MapCode(NativeSignalHandlerGenerator.GenerateUnixSignalHandler(_handlerConfig, rangeStructSize));
 
@@ -128,16 +128,11 @@ namespace Ryujinx.Cpu.Signal
 
             ulong codeSizeAligned = BitUtils.AlignUp((ulong)code.Length, MemoryBlock.GetPageSize());
 
-            _codeBlock = new MemoryBlock(codeSizeAligned, MemoryBlock.DualMappedEnabled() ? MemoryAllocationFlags.DualMapping : MemoryAllocationFlags.None);
-
-            Console.WriteLine($"Code length: {code.Length}, aligned: {codeSizeAligned}, memoryBlockSize: {_codeBlock.Size}");
-
+            _codeBlock = new MemoryBlock(codeSizeAligned);
             _codeBlock.Write(0, code);
             _codeBlock.Reprotect(0, codeSizeAligned, MemoryPermission.ReadAndExecute);
 
-            _codeBlock.Detach();
-
-            return _codeBlock.RxPointer;
+            return _codeBlock.Pointer;
         }
 
         private static unsafe ref SignalHandlerConfig GetConfigRef()

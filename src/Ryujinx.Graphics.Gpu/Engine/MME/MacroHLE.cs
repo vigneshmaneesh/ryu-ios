@@ -8,6 +8,7 @@ using Ryujinx.Graphics.Gpu.Engine.Types;
 using Ryujinx.Graphics.Gpu.Memory;
 using Ryujinx.Memory.Range;
 using System;
+using System.Collections.Generic;
 
 namespace Ryujinx.Graphics.Gpu.Engine.MME
 {
@@ -37,7 +38,7 @@ namespace Ryujinx.Graphics.Gpu.Engine.MME
         /// <summary>
         /// Arguments FIFO.
         /// </summary>
-        public MacroFifo Fifo { get; }
+        public Queue<FifoWord> Fifo { get; }
 
         /// <summary>
         /// Creates a new instance of the HLE macro handler.
@@ -49,7 +50,7 @@ namespace Ryujinx.Graphics.Gpu.Engine.MME
             _processor = processor;
             _functionName = functionName;
 
-            Fifo = new MacroFifo();
+            Fifo = new Queue<FifoWord>();
         }
 
         /// <summary>

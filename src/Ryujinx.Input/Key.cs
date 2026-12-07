@@ -3,7 +3,7 @@ namespace Ryujinx.Input
     /// <summary>
     /// Represent a key from a keyboard.
     /// </summary>
-    public enum Key : int
+    public enum Key
     {
         Unknown,
         ShiftLeft,

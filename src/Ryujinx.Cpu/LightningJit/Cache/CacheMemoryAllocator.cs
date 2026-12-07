@@ -23,12 +23,31 @@ namespace Ryujinx.Cpu.LightningJit.Cache
                 return Offset.CompareTo(other.Offset);
             }
         }
+        
+        private readonly int _regionSize;
+        private int _regionCount;
 
         private readonly List<MemoryBlock> _blocks = [];
 
-        public CacheMemoryAllocator(int capacity)
+        public CacheMemoryAllocator(int regionSize, int initialRegionCount = 1)
         {
-            _blocks.Add(new MemoryBlock(0, capacity));
+            _regionCount = 0;
+            _regionSize = regionSize;
+            
+            for (; initialRegionCount > 0; initialRegionCount--)
+            {
+                _blocks.Add(new MemoryBlock(_regionSize * _regionCount, _regionSize));
+                _regionCount++;
+            }
+        }
+        
+        public void AddNewBlocks(int count)
+        {
+            for (; count > 0; count--)
+            {
+                _blocks.Add(new MemoryBlock(_regionSize * _regionCount, _regionSize));
+                _regionCount++;
+            }
         }
 
         public int Allocate(int size)
@@ -47,51 +66,6 @@ namespace Ryujinx.Cpu.LightningJit.Cache
                     _blocks.RemoveAt(i);
                     return block.Offset;
                 }
-            }
-
-            // We don't have enough free memory to perform the allocation.
-            return -1;
-        }
-
-        public int AllocateAligned(int size, int alignment)
-        {
-            Debug.Assert(alignment > 0 && (alignment & (alignment - 1)) == 0);
-
-            for (int i = 0; i < _blocks.Count; i++)
-            {
-                MemoryBlock block = _blocks[i];
-                int alignedOffset = checked(block.Offset + (alignment - 1)) & ~(alignment - 1);
-                int padding = alignedOffset - block.Offset;
-
-                if (padding > block.Size || size > block.Size - padding)
-                {
-                    continue;
-                }
-
-                int remaining = block.Size - padding - size;
-
-                if (padding == 0)
-                {
-                    if (remaining == 0)
-                    {
-                        _blocks.RemoveAt(i);
-                    }
-                    else
-                    {
-                        _blocks[i] = new(alignedOffset + size, remaining);
-                    }
-                }
-                else
-                {
-                    _blocks[i] = new(block.Offset, padding);
-
-                    if (remaining != 0)
-                    {
-                        _blocks.Insert(i + 1, new(alignedOffset + size, remaining));
-                    }
-                }
-
-                return alignedOffset;
             }
 
             // We don't have enough free memory to perform the allocation.
@@ -145,12 +119,13 @@ namespace Ryujinx.Cpu.LightningJit.Cache
             {
                 index = ~index;
             }
+            
+            int endOffs = block.Offset + block.Size;
 
-            if (index < _blocks.Count)
+            // Don't merge blocks from different allocations
+            if (index < _blocks.Count && endOffs % _regionSize != 0)
             {
                 MemoryBlock next = _blocks[index];
-
-                int endOffs = block.Offset + block.Size;
 
                 if (next.Offset == endOffs)
                 {
@@ -159,7 +134,8 @@ namespace Ryujinx.Cpu.LightningJit.Cache
                 }
             }
 
-            if (index > 0)
+            // Don't merge blocks from different allocations
+            if (index > 0 && block.Offset % _regionSize != 0)
             {
                 MemoryBlock prev = _blocks[index - 1];
 

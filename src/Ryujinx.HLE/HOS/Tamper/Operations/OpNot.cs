@@ -1,6 +1,6 @@
 namespace Ryujinx.HLE.HOS.Tamper.Operations
 {
-    class OpNot<T> : IOperation where T : unmanaged, System.Numerics.IBinaryInteger<T>
+    class OpNot<T> : IOperation where T : unmanaged
     {
         readonly IOperand _destination;
         readonly IOperand _source;
@@ -13,7 +13,7 @@ namespace Ryujinx.HLE.HOS.Tamper.Operations
 
         public void Execute()
         {
-            _destination.Set(~_source.Get<T>());
+            _destination.Set((T)(~(dynamic)_source.Get<T>()));
         }
     }
 }

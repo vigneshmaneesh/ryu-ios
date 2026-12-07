@@ -1,6 +1,6 @@
 namespace Ryujinx.HLE.HOS.Tamper.Operations
 {
-    class OpMov<T> : IOperation where T : unmanaged, System.Numerics.IBinaryInteger<T>
+    class OpMov<T> : IOperation where T : unmanaged
     {
         readonly IOperand _destination;
         readonly IOperand _source;

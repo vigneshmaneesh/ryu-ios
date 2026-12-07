@@ -25,9 +25,6 @@ namespace Ryujinx.HLE.HOS.Services
         // not large enough.
         private const int PointerBufferSize = 0x8000;
 
-        // Size of the guest TLS message area a request is read from.
-        private const int MessageSize = 0x100;
-
         private static uint[] DefaultCapabilities => [
             (((uint)KScheduler.CpuCoresCount - 1) << 24) + (((uint)KScheduler.CpuCoresCount - 1) << 16) + 0x63F7u,
             0x1FFFFFCF,
@@ -50,33 +47,17 @@ namespace Ryujinx.HLE.HOS.Services
         private readonly Dictionary<int, IpcService> _sessions = new();
         private readonly Dictionary<int, Func<IpcService>> _ports = new();
 
-        // Snapshot of the wait handles, rebuilt by the server loop only when _sessions or _ports actually
-        // changed. The session objects are kept alongside their handles so that dispatching a request does
-        // not need a dictionary lookup (nor the lock) on the hot path.
-        private int _handleVersion;
-        private int _snapshotVersion = -1;
-        private int[] _handles = [];
-        private IpcService[] _sessionObjs = [];
-        private int _handleCount;
-        private int _portHandleCount;
-
         private readonly RecyclableMemoryStream _requestDataStream;
         private readonly BinaryReader _requestDataReader;
 
         private readonly RecyclableMemoryStream _responseDataStream;
         private readonly BinaryWriter _responseDataWriter;
 
-        // Both messages are owned by the server loop thread and reused across requests.
-        private readonly IpcMessage _requestMessage = new();
-        private readonly IpcMessage _responseMessage = new();
-
         private int _isDisposed = 0;
 
         public ManualResetEvent InitDone { get; }
         public string Name { get; }
         public Func<IpcService> SmObjectFactory { get; }
-        internal KProcess SelfProcess => _selfProcess;
-        internal KThread SelfThread => _selfThread;
 
         public ServerBase(KernelContext context, string name, Func<IpcService> smObjectFactory = null)
         {
@@ -117,8 +98,6 @@ namespace Ryujinx.HLE.HOS.Services
                 lockTaken = _handleLock.TryEnterWriteLock(Timeout.Infinite);
 
                 _ports.Add(serverPortHandle, objectFactory);
-
-                InvalidateHandles();
             }
             finally
             {
@@ -147,8 +126,6 @@ namespace Ryujinx.HLE.HOS.Services
                 lockTaken = _handleLock.TryEnterWriteLock(Timeout.Infinite);
 
                 _sessions.Add(serverSessionHandle, obj);
-
-                InvalidateHandles();
             }
             finally
             {
@@ -161,6 +138,24 @@ namespace Ryujinx.HLE.HOS.Services
             _wakeEvent.WritableEvent.Signal();
         }
 
+        private IpcService GetSessionObj(int serverSessionHandle)
+        {
+            bool lockTaken = false;
+            try
+            {
+                lockTaken = _handleLock.TryEnterReadLock(Timeout.Infinite);
+
+                return _sessions[serverSessionHandle];
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    _handleLock.ExitReadLock();
+                }
+            }
+        }
+
         private bool RemoveSessionObj(int serverSessionHandle, out IpcService obj)
         {
             bool lockTaken = false;
@@ -168,14 +163,7 @@ namespace Ryujinx.HLE.HOS.Services
             {
                 lockTaken = _handleLock.TryEnterWriteLock(Timeout.Infinite);
 
-                if (_sessions.Remove(serverSessionHandle, out obj))
-                {
-                    InvalidateHandles();
-
-                    return true;
-                }
-
-                return false;
+                return _sessions.Remove(serverSessionHandle, out obj);
             }
             finally
             {
@@ -186,81 +174,9 @@ namespace Ryujinx.HLE.HOS.Services
             }
         }
 
-        /// <summary>
-        /// Marks the handle snapshot as out of date. Must be called while holding the write lock.
-        /// </summary>
-        private void InvalidateHandles()
-        {
-            Interlocked.Increment(ref _handleVersion);
-        }
-
-        /// <summary>
-        /// Rebuilds the handle and session object snapshot, if it is out of date.
-        /// </summary>
-        private void UpdateHandles()
-        {
-            int version = Volatile.Read(ref _handleVersion);
-
-            if (version == _snapshotVersion)
-            {
-                return;
-            }
-
-            bool lockTaken = false;
-            try
-            {
-                lockTaken = _handleLock.TryEnterReadLock(Timeout.Infinite);
-
-                _portHandleCount = _ports.Count;
-                _handleCount = _portHandleCount + _sessions.Count + 1;
-
-                if (_handles.Length < _handleCount)
-                {
-                    int capacity = Math.Max(_handleCount, _handles.Length * 2);
-
-                    _handles = new int[capacity];
-                    _sessionObjs = new IpcService[capacity];
-                }
-
-                _handles[0] = _wakeHandle;
-
-                _ports.Keys.CopyTo(_handles, 1);
-
-                int index = _portHandleCount + 1;
-
-                foreach ((int handle, IpcService obj) in _sessions)
-                {
-                    _handles[index] = handle;
-                    _sessionObjs[index] = obj;
-
-                    index++;
-                }
-            }
-            finally
-            {
-                if (lockTaken)
-                {
-                    _handleLock.ExitReadLock();
-                }
-            }
-
-            // If another thread bumped the version while we were building the snapshot, this just means
-            // we rebuild it once more on the next iteration, which is harmless.
-            _snapshotVersion = version;
-        }
-
         private void Main()
         {
             ServerLoop();
-        }
-
-        protected virtual ulong CalculateRequiredHeapSize()
-        {
-            return 0UL;
-        }
-
-        protected virtual void CustomInit(KernelContext context, ulong pid, ulong heapAddress)
-        {
         }
 
         private void ServerLoop()
@@ -277,7 +193,7 @@ namespace Ryujinx.HLE.HOS.Services
 
             if (SmObjectFactory != null)
             {
-                _context.Syscall.ManageNamedPort(out int serverPortHandle, "sm:", 50).AbortOnFailure();
+                _context.Syscall.ManageNamedPort(out int serverPortHandle, "sm:", 50);
 
                 AddPort(serverPortHandle, SmObjectFactory);
             }
@@ -287,22 +203,46 @@ namespace Ryujinx.HLE.HOS.Services
 
             InitDone.Set();
 
-            ulong heapSize = CalculateRequiredHeapSize() + PointerBufferSize;
-
             ulong messagePtr = _selfThread.TlsAddress;
-            _context.Syscall.SetHeapSize(out ulong heapAddr, BitUtils.AlignUp(heapSize, 0x200000UL));
+            _context.Syscall.SetHeapSize(out ulong heapAddr, 0x200000);
 
-            CustomInit(_context, _selfProcess.Pid, heapAddr + PointerBufferSize);
-
-            WriteReceiveListHeader(messagePtr, heapAddr);
-
+            _selfProcess.CpuMemory.Write(messagePtr + 0x0, 0);
+            _selfProcess.CpuMemory.Write(messagePtr + 0x4, 2 << 10);
+            _selfProcess.CpuMemory.Write(messagePtr + 0x8, heapAddr | ((ulong)PointerBufferSize << 48));
             int replyTargetHandle = 0;
 
             while (true)
             {
-                UpdateHandles();
+                int portHandleCount;
+                int handleCount;
+                int[] handles;
 
-                var rc = _context.Syscall.ReplyAndReceive(out int signaledIndex, _handles.AsSpan(0, _handleCount), replyTargetHandle, -1);
+                bool handleLockTaken = false;
+                try
+                {
+                    handleLockTaken = _handleLock.TryEnterReadLock(Timeout.Infinite);
+
+                    portHandleCount = _ports.Count;
+
+                    handleCount = portHandleCount + _sessions.Count + 1;
+
+                    handles = ArrayPool<int>.Shared.Rent(handleCount);
+
+                    handles[0] = _wakeHandle;
+
+                    _ports.Keys.CopyTo(handles, 1);
+
+                    _sessions.Keys.CopyTo(handles, portHandleCount + 1);
+                }
+                finally
+                {
+                    if (handleLockTaken)
+                    {
+                        _handleLock.ExitReadLock();
+                    }
+                }
+
+                Result rc = _context.Syscall.ReplyAndReceive(out int signaledIndex, handles.AsSpan(0, handleCount), replyTargetHandle, -1);
 
                 _selfThread.HandlePostSyscall();
 
@@ -313,12 +253,12 @@ namespace Ryujinx.HLE.HOS.Services
 
                 replyTargetHandle = 0;
 
-                if (rc == Result.Success && signaledIndex >= _portHandleCount + 1)
+                if (rc == Result.Success && signaledIndex >= portHandleCount + 1)
                 {
                     // We got a IPC request, process it, pass to the appropriate service if needed.
-                    int signaledHandle = _handles[signaledIndex];
+                    int signaledHandle = handles[signaledIndex];
 
-                    if (Process(signaledHandle, _sessionObjs[signaledIndex], heapAddr))
+                    if (Process(signaledHandle, heapAddr))
                     {
                         replyTargetHandle = signaledHandle;
                     }
@@ -330,16 +270,14 @@ namespace Ryujinx.HLE.HOS.Services
                         if (signaledIndex > 0)
                         {
                             // We got a new connection, accept the session to allow servicing future requests.
-                            if (_context.Syscall.AcceptSession(out int serverSessionHandle, _handles[signaledIndex]) == Result.Success)
+                            if (_context.Syscall.AcceptSession(out int serverSessionHandle, handles[signaledIndex]) == Result.Success)
                             {
                                 bool handleWriteLockTaken = false;
                                 try
                                 {
                                     handleWriteLockTaken = _handleLock.TryEnterWriteLock(Timeout.Infinite);
-                                    IpcService obj = _ports[_handles[signaledIndex]].Invoke();
+                                    IpcService obj = _ports[handles[signaledIndex]].Invoke();
                                     _sessions.Add(serverSessionHandle, obj);
-
-                                    InvalidateHandles();
                                 }
                                 finally
                                 {
@@ -356,49 +294,40 @@ namespace Ryujinx.HLE.HOS.Services
                             _wakeEvent.WritableEvent.Clear();
                         }
                     }
-                    else if (rc == KernelResult.PortRemoteClosed && signaledIndex >= 0/* && SmObjectFactory != null*/)
+                    else if (rc == KernelResult.PortRemoteClosed && signaledIndex >= 0 && SmObjectFactory != null)
                     {
-                        DestroySession(_handles[signaledIndex]);
-                    }
-                    else
-                    {
-                        Logger.Warning?.Print(LogClass.Service, $"ReplyAndReceive failed with unknown result: {rc}");
+                        DestroySession(handles[signaledIndex]);
                     }
 
-                    WriteReceiveListHeader(messagePtr, heapAddr);
+                    _selfProcess.CpuMemory.Write(messagePtr + 0x0, 0);
+                    _selfProcess.CpuMemory.Write(messagePtr + 0x4, 2 << 10);
+                    _selfProcess.CpuMemory.Write(messagePtr + 0x8, heapAddr | ((ulong)PointerBufferSize << 48));
                 }
+
+                ArrayPool<int>.Shared.Return(handles);
             }
 
             Dispose();
-        }
-
-        private void WriteReceiveListHeader(ulong messagePtr, ulong heapAddr)
-        {
-            _selfProcess.CpuMemory.Write(messagePtr + 0x0, 0);
-            _selfProcess.CpuMemory.Write(messagePtr + 0x4, 2 << 10);
-            _selfProcess.CpuMemory.Write(messagePtr + 0x8, heapAddr | ((ulong)PointerBufferSize << 48));
         }
 
         private void DestroySession(int serverSessionHandle)
         {
             _context.Syscall.CloseHandle(serverSessionHandle);
 
-            if (RemoveSessionObj(serverSessionHandle, out var session))
+            if (RemoveSessionObj(serverSessionHandle, out IpcService session))
             {
                 (session as IDisposable)?.Dispose();
             }
         }
 
-        private bool Process(int serverSessionHandle, IpcService sessionObj, ulong recvListAddr)
+        private bool Process(int serverSessionHandle, ulong recvListAddr)
         {
             IpcMessage request = ReadRequest();
 
-            IpcMessage response = _responseMessage;
-
-            response.Reset();
+            IpcMessage response = new();
 
             ulong tempAddr = recvListAddr;
-            int sizesOffset = request.RawDataLength - ((request.RecvListBuff.Count * 2 + 3) & ~3);
+            int sizesOffset = request.RawData.Length - ((request.RecvListBuff.Count * 2 + 3) & ~3);
 
             bool noReceive = true;
 
@@ -413,7 +342,7 @@ namespace Ryujinx.HLE.HOS.Services
 
                 for (int i = 0; i < request.RecvListBuff.Count; i++)
                 {
-                    ulong size = (ulong)BinaryPrimitives.ReadInt16LittleEndian(request.RawData.Slice(sizesOffset + i * 2, 2));
+                    ulong size = (ulong)BinaryPrimitives.ReadInt16LittleEndian(request.RawData.AsSpan(sizesOffset + i * 2, 2));
 
                     response.PtrBuff.Add(new IpcPtrBuffDesc(tempAddr, (uint)i, size));
 
@@ -430,10 +359,8 @@ namespace Ryujinx.HLE.HOS.Services
             _requestDataStream.Write(request.RawData);
             _requestDataStream.Position = 0;
 
-            // var pid = _selfProcess.HandleTable.GetObject<KServerSession>(serverSessionHandle).Parent.ClientSession.CreatorProcess.Pid;
-
-            if (request.Type == IpcMessageType.CmifRequest ||
-                request.Type == IpcMessageType.CmifRequestWithContext)
+            if (request.Type is IpcMessageType.CmifRequest or
+                IpcMessageType.CmifRequestWithContext)
             {
                 response.Type = IpcMessageType.CmifResponse;
 
@@ -449,12 +376,12 @@ namespace Ryujinx.HLE.HOS.Services
                     _requestDataReader,
                     _responseDataWriter);
 
-                sessionObj.CallCmifMethod(context);
+                GetSessionObj(serverSessionHandle).CallCmifMethod(context);
 
-                CopyResponseData(response);
+                response.RawData = _responseDataStream.ToArray();
             }
-            else if (request.Type == IpcMessageType.CmifControl ||
-                     request.Type == IpcMessageType.CmifControlWithContext)
+            else if (request.Type is IpcMessageType.CmifControl or
+                     IpcMessageType.CmifControlWithContext)
             {
 #pragma warning disable IDE0059 // Remove unnecessary value assignment
                 uint magic = (uint)_requestDataReader.ReadUInt64();
@@ -464,7 +391,7 @@ namespace Ryujinx.HLE.HOS.Services
                 switch (cmdId)
                 {
                     case 0:
-                        FillHipcResponse(response, 0, sessionObj.ConvertToDomain());
+                        FillHipcResponse(response, 0, GetSessionObj(serverSessionHandle).ConvertToDomain());
                         break;
 
                     case 3:
@@ -483,9 +410,7 @@ namespace Ryujinx.HLE.HOS.Services
                             try
                             {
                                 writeLockTaken = _handleLock.TryEnterWriteLock(Timeout.Infinite);
-                                _sessions[dupServerSessionHandle] = sessionObj;
-
-                                InvalidateHandles();
+                                _sessions[dupServerSessionHandle] = _sessions[serverSessionHandle];
                             }
                             finally
                             {
@@ -531,11 +456,13 @@ namespace Ryujinx.HLE.HOS.Services
                     _requestDataReader,
                     _responseDataWriter);
 
-                sessionObj.CallTipcMethod(context);
+                GetSessionObj(serverSessionHandle).CallTipcMethod(context);
 
-                CopyResponseData(response);
+                response.RawData = _responseDataStream.ToArray();
 
-                _selfProcess.CpuMemory.Write(_selfThread.TlsAddress, response.GetResponseTipc());
+                RecyclableMemoryStream responseStream = response.GetStreamTipc();
+                _selfProcess.CpuMemory.Write(_selfThread.TlsAddress, responseStream.GetReadOnlySequence());
+                MemoryStreamManager.Shared.ReleaseStream(responseStream);
             }
             else
             {
@@ -544,9 +471,9 @@ namespace Ryujinx.HLE.HOS.Services
 
             if (!isTipcCommunication)
             {
-                _selfProcess.CpuMemory.Write(
-                    _selfThread.TlsAddress,
-                    response.GetResponse((long)_selfThread.TlsAddress, recvListAddr | ((ulong)PointerBufferSize << 48)));
+                RecyclableMemoryStream responseStream = response.GetStream((long)_selfThread.TlsAddress, recvListAddr | ((ulong)PointerBufferSize << 48));
+                _selfProcess.CpuMemory.Write(_selfThread.TlsAddress, responseStream.GetReadOnlySequence());
+                MemoryStreamManager.Shared.ReleaseStream(responseStream);
             }
 
             return shouldReply;
@@ -554,23 +481,17 @@ namespace Ryujinx.HLE.HOS.Services
 
         private IpcMessage ReadRequest()
         {
-            Span<byte> reqDataSpan = stackalloc byte[MessageSize];
+            const int MessageSize = 0x100;
+
+            using SpanOwner<byte> reqDataOwner = SpanOwner<byte>.Rent(MessageSize);
+
+            Span<byte> reqDataSpan = reqDataOwner.Span;
 
             _selfProcess.CpuMemory.Read(_selfThread.TlsAddress, reqDataSpan);
 
-            _requestMessage.Parse(reqDataSpan, (long)_selfThread.TlsAddress);
+            IpcMessage request = new(reqDataSpan, (long)_selfThread.TlsAddress);
 
-            return _requestMessage;
-        }
-
-        /// <summary>
-        /// Moves what a service wrote to the response stream into the response message's raw data.
-        /// </summary>
-        private void CopyResponseData(IpcMessage response)
-        {
-            int length = (int)_responseDataStream.Length;
-
-            _responseDataStream.GetReadOnlySequence().CopyTo(response.AllocRawData(length));
+            return request;
         }
 
         private void FillHipcResponse(IpcMessage response, long result)
@@ -589,14 +510,14 @@ namespace Ryujinx.HLE.HOS.Services
         {
             response.Type = IpcMessageType.CmifResponse;
 
-            const int HeaderSize = sizeof(long) * 2;
+            _responseDataStream.SetLength(0);
 
-            Span<byte> rawData = response.AllocRawData(HeaderSize + data.Length);
+            _responseDataStream.Write(IpcMagic.Sfco);
+            _responseDataStream.Write(result);
 
-            BinaryPrimitives.WriteInt64LittleEndian(rawData, IpcMagic.Sfco);
-            BinaryPrimitives.WriteInt64LittleEndian(rawData[sizeof(long)..], result);
+            _responseDataStream.Write(data);
 
-            data.CopyTo(rawData[HeaderSize..]);
+            response.RawData = _responseDataStream.ToArray();
         }
 
         protected virtual void Dispose(bool disposing)
@@ -624,9 +545,6 @@ namespace Ryujinx.HLE.HOS.Services
                     _sessions.Clear();
                     _ports.Clear();
                     _handleLock.Dispose();
-
-                    _requestMessage.Dispose();
-                    _responseMessage.Dispose();
 
                     _requestDataReader.Dispose();
                     _requestDataStream.Dispose();

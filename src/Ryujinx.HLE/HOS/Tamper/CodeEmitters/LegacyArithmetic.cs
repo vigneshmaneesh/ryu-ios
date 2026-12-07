@@ -1,5 +1,6 @@
 using Ryujinx.HLE.Exceptions;
 using Ryujinx.HLE.HOS.Tamper.Operations;
+using System;
 
 namespace Ryujinx.HLE.HOS.Tamper.CodeEmitters
 {
@@ -36,22 +37,27 @@ namespace Ryujinx.HLE.HOS.Tamper.CodeEmitters
             ulong immediate = InstructionHelper.GetImmediate(instruction, ValueImmediateIndex, ValueImmediateSize);
             Value<ulong> rightHandSideValue = new(immediate);
 
+            void Emit(Type operationType)
+            {
+                InstructionHelper.Emit(operationType, operationWidth, context, register, register, rightHandSideValue);
+            }
+
             switch (operation)
             {
                 case Add:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Add, operationWidth, context, register, register, rightHandSideValue);
+                    Emit(typeof(OpAdd<>));
                     break;
                 case Sub:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Sub, operationWidth, context, register, register, rightHandSideValue);
+                    Emit(typeof(OpSub<>));
                     break;
                 case Mul:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Mul, operationWidth, context, register, register, rightHandSideValue);
+                    Emit(typeof(OpMul<>));
                     break;
                 case Lsh:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Lsh, operationWidth, context, register, register, rightHandSideValue);
+                    Emit(typeof(OpLsh<>));
                     break;
                 case Rsh:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Rsh, operationWidth, context, register, register, rightHandSideValue);
+                    Emit(typeof(OpRsh<>));
                     break;
                 default:
                     throw new TamperCompilationException($"Invalid arithmetic operation {operation} in Atmosphere cheat");

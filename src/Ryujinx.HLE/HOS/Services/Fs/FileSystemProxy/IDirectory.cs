@@ -5,7 +5,7 @@ using Ryujinx.Memory;
 
 namespace Ryujinx.HLE.HOS.Services.Fs.FileSystemProxy
 {
-    partial class IDirectory : DisposableIpcService
+    class IDirectory : DisposableIpcService
     {
         private SharedRef<LibHac.FsSrv.Sf.IDirectory> _baseDirectory;
 

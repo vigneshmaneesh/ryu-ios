@@ -10,7 +10,7 @@ using System;
 
 namespace Ryujinx.HLE.HOS.Services.Am.AppletAE.AllSystemAppletProxiesService.SystemAppletProxy
 {
-    partial class ICommonStateGetter : DisposableIpcService
+    class ICommonStateGetter : DisposableIpcService
     {
         private readonly ServiceCtx _context;
 

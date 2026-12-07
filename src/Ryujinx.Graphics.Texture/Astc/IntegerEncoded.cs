@@ -204,12 +204,12 @@ namespace Ryujinx.Graphics.Texture.Astc
             }
         }
 
-        internal static ReadOnlySpan<byte> GetTritEncoding(int index)
+        private static ReadOnlySpan<byte> GetTritEncoding(int index)
         {
             return TritEncodings.Slice(index * 5, 5);
         }
 
-        internal static ReadOnlySpan<byte> GetQuintEncoding(int index)
+        private static ReadOnlySpan<byte> GetQuintEncoding(int index)
         {
             return QuintEncodings.Slice(index * 3, 3);
         }

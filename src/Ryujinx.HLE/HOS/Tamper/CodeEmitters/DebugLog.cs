@@ -81,7 +81,7 @@ namespace Ryujinx.HLE.HOS.Tamper.CodeEmitters
                     throw new TamperCompilationException($"Invalid operand type {operandType} in Atmosphere cheat");
             }
 
-            InstructionHelper.EmitLog(operationWidth, context, logId, sourceOperand);
+            InstructionHelper.Emit(typeof(OpLog<>), operationWidth, context, logId, sourceOperand);
         }
     }
 }

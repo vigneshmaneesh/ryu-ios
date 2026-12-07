@@ -1,40 +1,29 @@
+using Microsoft.IO;
+using Ryujinx.Common;
 using Ryujinx.Common.Memory;
 using System;
 using System.Buffers;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 
 namespace Ryujinx.HLE.HOS.Ipc
 {
-    class IpcMessage : IDisposable
+    class IpcMessage
     {
         public IpcMessageType Type { get; set; }
 
         public IpcHandleDesc HandleDesc { get; set; }
 
-        public List<IpcPtrBuffDesc> PtrBuff { get; }
-        public List<IpcBuffDesc> SendBuff { get; }
-        public List<IpcBuffDesc> ReceiveBuff { get; }
-        public List<IpcBuffDesc> ExchangeBuff { get; }
-        public List<IpcRecvListBuffDesc> RecvListBuff { get; }
+        public List<IpcPtrBuffDesc> PtrBuff { get; private set; }
+        public List<IpcBuffDesc> SendBuff { get; private set; }
+        public List<IpcBuffDesc> ReceiveBuff { get; private set; }
+        public List<IpcBuffDesc> ExchangeBuff { get; private set; }
+        public List<IpcRecvListBuffDesc> RecvListBuff { get; private set; }
 
-        public List<int> ObjectIds { get; }
+        public List<int> ObjectIds { get; private set; }
 
-        private byte[] _rawData = [];
-        private int _rawDataLength;
-
-        private byte[] _messageBuffer = [];
-
-        /// <summary>
-        /// Raw data of the message, excluding all headers and descriptors.
-        /// </summary>
-        public ReadOnlySpan<byte> RawData => _rawData.AsSpan(0, _rawDataLength);
-
-        /// <summary>
-        /// Length of <see cref="RawData"/>, in bytes.
-        /// </summary>
-        public int RawDataLength => _rawDataLength;
+        public byte[] RawData { get; set; }
 
         public IpcMessage()
         {
@@ -47,61 +36,14 @@ namespace Ryujinx.HLE.HOS.Ipc
             ObjectIds = [];
         }
 
-        /// <summary>
-        /// Clears the message, so that it can be reused for another request or response.
-        /// </summary>
-        public void Reset()
+        public IpcMessage(ReadOnlySpan<byte> data, long cmdPtr)
         {
-            Type = default;
-            HandleDesc = null;
+            RecyclableMemoryStream ms = MemoryStreamManager.Shared.GetStream(data);
 
-            PtrBuff.Clear();
-            SendBuff.Clear();
-            ReceiveBuff.Clear();
-            ExchangeBuff.Clear();
-            RecvListBuff.Clear();
+            BinaryReader reader = new(ms);
 
-            ObjectIds.Clear();
-
-            _rawDataLength = 0;
-        }
-
-        /// <summary>
-        /// Reserves <paramref name="length"/> bytes of raw data and returns them for writing.
-        /// The contents are undefined, the caller is expected to overwrite them fully.
-        /// </summary>
-        public Span<byte> AllocRawData(int length)
-        {
-            if (_rawData.Length < length)
-            {
-                ReturnBuffer(ref _rawData);
-
-                _rawData = ArrayPool<byte>.Shared.Rent(length);
-            }
-
-            _rawDataLength = length;
-
-            return _rawData.AsSpan(0, length);
-        }
-
-        public void SetRawData(ReadOnlySpan<byte> data)
-        {
-            data.CopyTo(AllocRawData(data.Length));
-        }
-
-        /// <summary>
-        /// Parses a message from the guest TLS area, replacing any state this instance had.
-        /// </summary>
-        /// <param name="data">Message data, as read from the guest</param>
-        /// <param name="cmdPtr">Guest address <paramref name="data"/> was read from, used for padding calculations</param>
-        public void Parse(ReadOnlySpan<byte> data, long cmdPtr)
-        {
-            Reset();
-
-            int word0 = BinaryPrimitives.ReadInt32LittleEndian(data);
-            int word1 = BinaryPrimitives.ReadInt32LittleEndian(data[sizeof(int)..]);
-
-            int offset = sizeof(int) * 2;
+            int word0 = reader.ReadInt32();
+            int word1 = reader.ReadInt32();
 
             Type = (IpcMessageType)(word0 & 0xffff);
 
@@ -116,37 +58,47 @@ namespace Ryujinx.HLE.HOS.Ipc
 
             if (hndDescEnable)
             {
-                HandleDesc = IpcHandleDesc.Parse(data, ref offset);
+                HandleDesc = new IpcHandleDesc(reader);
             }
 
-            PtrBuff.EnsureCapacity(ptrBuffCount);
+            PtrBuff = new List<IpcPtrBuffDesc>(ptrBuffCount);
 
             for (int index = 0; index < ptrBuffCount; index++)
             {
-                PtrBuff.Add(new IpcPtrBuffDesc(data[offset..]));
-
-                offset += IpcPtrBuffDesc.SizeInBytes;
+                PtrBuff.Add(new IpcPtrBuffDesc(reader));
             }
 
-            ReadBuff(SendBuff, sendBuffCount, data, ref offset);
-            ReadBuff(ReceiveBuff, recvBuffCount, data, ref offset);
-            ReadBuff(ExchangeBuff, xchgBuffCount, data, ref offset);
+            static List<IpcBuffDesc> ReadBuff(BinaryReader reader, int count)
+            {
+                List<IpcBuffDesc> buff = new(count);
 
-            rawDataSize *= sizeof(int);
+                for (int index = 0; index < count; index++)
+                {
+                    buff.Add(new IpcBuffDesc(reader));
+                }
 
-            int recvListPos = offset + rawDataSize;
+                return buff;
+            }
+
+            SendBuff = ReadBuff(reader, sendBuffCount);
+            ReceiveBuff = ReadBuff(reader, recvBuffCount);
+            ExchangeBuff = ReadBuff(reader, xchgBuffCount);
+
+            rawDataSize *= 4;
+
+            long recvListPos = reader.BaseStream.Position + rawDataSize;
 
             // Only CMIF has the padding requirements.
             if (Type < IpcMessageType.TipcCloseSession)
             {
-                int pad0 = (int)GetPadSize16(offset + cmdPtr);
+                long pad0 = GetPadSize16(reader.BaseStream.Position + cmdPtr);
 
                 if (rawDataSize != 0)
                 {
-                    rawDataSize -= pad0;
+                    rawDataSize -= (int)pad0;
                 }
 
-                offset += pad0;
+                reader.BaseStream.Seek(pad0, SeekOrigin.Current);
             }
 
             int recvListCount = recvListFlags - 2;
@@ -160,159 +112,131 @@ namespace Ryujinx.HLE.HOS.Ipc
                 recvListCount = 0;
             }
 
-            // The raw data size is attacker (guest) controlled and can be larger than the message
-            // area that was read, so clamp it rather than faulting on a malformed message.
-            rawDataSize = Math.Clamp(rawDataSize, 0, data.Length - offset);
+            RawData = reader.ReadBytes(rawDataSize);
 
-            SetRawData(data.Slice(offset, rawDataSize));
+            reader.BaseStream.Seek(recvListPos, SeekOrigin.Begin);
 
-            offset = recvListPos;
-
-            RecvListBuff.EnsureCapacity(recvListCount);
+            RecvListBuff = new List<IpcRecvListBuffDesc>(recvListCount);
 
             for (int index = 0; index < recvListCount; index++)
             {
-                RecvListBuff.Add(new IpcRecvListBuffDesc(BinaryPrimitives.ReadUInt64LittleEndian(data[offset..])));
-
-                offset += sizeof(ulong);
+                RecvListBuff.Add(new IpcRecvListBuffDesc(reader.ReadUInt64()));
             }
+
+            ObjectIds = [];
+            
+            MemoryStreamManager.Shared.ReleaseStream(ms);
         }
 
-        private static void ReadBuff(List<IpcBuffDesc> buff, int count, ReadOnlySpan<byte> data, ref int offset)
+        public RecyclableMemoryStream GetStream(long cmdPtr, ulong recvListAddr)
         {
-            buff.EnsureCapacity(count);
+            RecyclableMemoryStream ms = MemoryStreamManager.Shared.GetStream();
 
-            for (int index = 0; index < count; index++)
-            {
-                buff.Add(new IpcBuffDesc(data[offset..]));
+            int word0;
+            int word1;
 
-                offset += IpcBuffDesc.SizeInBytes;
-            }
-        }
+            word0 = (int)Type;
+            word0 |= (PtrBuff.Count & 0xf) << 16;
+            word0 |= (SendBuff.Count & 0xf) << 20;
+            word0 |= (ReceiveBuff.Count & 0xf) << 24;
+            word0 |= (ExchangeBuff.Count & 0xf) << 28;
 
-        /// <summary>
-        /// Serializes the message as a CMIF response. The returned span is only valid until the next
-        /// call to <see cref="GetResponse"/> or <see cref="GetResponseTipc"/> on this instance.
-        /// </summary>
-        public ReadOnlySpan<byte> GetResponse(long cmdPtr, ulong recvListAddr)
-        {
-            int handleLength = HandleDesc?.SizeInBytes ?? 0;
-            int ptrBuffLength = PtrBuff.Count * IpcPtrBuffDesc.SizeInBytes;
+            using RecyclableMemoryStream handleDataStream = HandleDesc?.GetStream();
 
-            int rawLength = (_rawDataLength + 3) & ~3;
+            int dataLength = RawData?.Length ?? 0;
 
-            int pad0 = (int)GetPadSize16(cmdPtr + sizeof(int) * 2 + handleLength + ptrBuffLength);
+            dataLength = (dataLength + 3) & ~3;
+
+            int rawLength = dataLength;
+
+            int pad0 = (int)GetPadSize16(cmdPtr + 8 + (handleDataStream?.Length ?? 0) + PtrBuff.Count * 8);
 
             // Apparently, padding after Raw Data is 16 bytes, however when there is
             // padding before Raw Data too, we need to subtract the size of this padding.
             // This is the weirdest padding I've seen so far...
             int pad1 = 0x10 - pad0;
 
-            int dataLength = (rawLength + pad0 + pad1) / sizeof(int);
+            dataLength = (dataLength + pad0 + pad1) / 4;
 
-            int word0 = (int)Type;
-            word0 |= (PtrBuff.Count & 0xf) << 16;
-            word0 |= (SendBuff.Count & 0xf) << 20;
-            word0 |= (ReceiveBuff.Count & 0xf) << 24;
-            word0 |= (ExchangeBuff.Count & 0xf) << 28;
-
-            int word1 = (dataLength & 0x3ff) | (2 << 10);
+            word1 = (dataLength & 0x3ff) | (2 << 10);
 
             if (HandleDesc != null)
             {
                 word1 |= 1 << 31;
             }
 
-            int size = sizeof(int) * 2 + handleLength + ptrBuffLength + pad0 + rawLength + pad1 + sizeof(ulong);
+            ms.Write(word0);
+            ms.Write(word1);
 
-            SpanWriter writer = new(EnsureMessageBuffer(size));
-
-            writer.Write(word0);
-            writer.Write(word1);
-
-            HandleDesc?.Write(ref writer);
+            if (handleDataStream != null)
+            {
+                ms.Write(handleDataStream);
+            }
 
             foreach (IpcPtrBuffDesc ptrBuffDesc in PtrBuff)
             {
-                writer.Write(ptrBuffDesc.GetWord0());
-                writer.Write(ptrBuffDesc.GetWord1());
+                ms.Write(ptrBuffDesc.GetWord0());
+                ms.Write(ptrBuffDesc.GetWord1());
             }
 
-            // The buffer is zeroed by EnsureMessageBuffer, so all padding can just be skipped over.
-            writer.Skip(pad0);
+            ms.WriteByte(0, pad0);
 
-            writer.Write(RawData);
-            writer.Skip(rawLength - _rawDataLength);
+            if (RawData != null)
+            {
+                ms.Write(RawData);
+                ms.WriteByte(0, rawLength - RawData.Length);
+            }
 
-            writer.Skip(pad1);
+            ms.WriteByte(0, pad1);
 
-            writer.Write(recvListAddr);
+            ms.Write(recvListAddr);
 
-            return _messageBuffer.AsSpan(0, size);
+            ms.Position = 0;
+
+            return ms;
         }
 
-        /// <summary>
-        /// Serializes the message as a TIPC response. The returned span is only valid until the next
-        /// call to <see cref="GetResponse"/> or <see cref="GetResponseTipc"/> on this instance.
-        /// </summary>
-        public ReadOnlySpan<byte> GetResponseTipc()
+        public RecyclableMemoryStream GetStreamTipc()
         {
             Debug.Assert(PtrBuff.Count == 0);
 
-            int handleLength = HandleDesc?.SizeInBytes ?? 0;
+            RecyclableMemoryStream ms = MemoryStreamManager.Shared.GetStream();
 
-            int dataLength = ((_rawDataLength + 3) & ~3) / sizeof(int);
+            int word0;
+            int word1;
 
-            int word0 = (int)Type;
+            word0 = (int)Type;
             word0 |= (SendBuff.Count & 0xf) << 20;
             word0 |= (ReceiveBuff.Count & 0xf) << 24;
             word0 |= (ExchangeBuff.Count & 0xf) << 28;
 
-            int word1 = dataLength & 0x3ff;
+            using RecyclableMemoryStream handleDataStream = HandleDesc?.GetStream();
+
+            int dataLength = RawData?.Length ?? 0;
+
+            dataLength = ((dataLength + 3) & ~3) / 4;
+
+            word1 = (dataLength & 0x3ff);
 
             if (HandleDesc != null)
             {
                 word1 |= 1 << 31;
             }
 
-            int size = sizeof(int) * 2 + handleLength + _rawDataLength;
+            ms.Write(word0);
+            ms.Write(word1);
 
-            SpanWriter writer = new(EnsureMessageBuffer(size));
-
-            writer.Write(word0);
-            writer.Write(word1);
-
-            HandleDesc?.Write(ref writer);
-
-            writer.Write(RawData);
-
-            return _messageBuffer.AsSpan(0, size);
-        }
-
-        private Span<byte> EnsureMessageBuffer(int size)
-        {
-            if (_messageBuffer.Length < size)
+            if (handleDataStream != null)
             {
-                ReturnBuffer(ref _messageBuffer);
-
-                _messageBuffer = ArrayPool<byte>.Shared.Rent(size);
+                ms.Write(handleDataStream);
             }
 
-            Span<byte> buffer = _messageBuffer.AsSpan(0, size);
-
-            buffer.Clear();
-
-            return buffer;
-        }
-
-        private static void ReturnBuffer(ref byte[] buffer)
-        {
-            if (buffer.Length != 0)
+            if (RawData != null)
             {
-                ArrayPool<byte>.Shared.Return(buffer);
-
-                buffer = [];
+                ms.Write(RawData);
             }
+
+            return ms;
         }
 
         private static long GetPadSize16(long position)
@@ -355,14 +279,6 @@ namespace Ryujinx.HLE.HOS.Ipc
             }
 
             return (0, 0);
-        }
-
-        public void Dispose()
-        {
-            ReturnBuffer(ref _rawData);
-            ReturnBuffer(ref _messageBuffer);
-
-            _rawDataLength = 0;
         }
     }
 }

@@ -1,21 +1,18 @@
-using System;
-using System.Buffers.Binary;
+using System.IO;
 
 namespace Ryujinx.HLE.HOS.Ipc
 {
     struct IpcBuffDesc
     {
-        public const int SizeInBytes = sizeof(uint) * 3;
-
         public ulong Position { get; private set; }
         public ulong Size { get; private set; }
         public byte Flags { get; private set; }
 
-        public IpcBuffDesc(ReadOnlySpan<byte> data)
+        public IpcBuffDesc(BinaryReader reader)
         {
-            ulong word0 = BinaryPrimitives.ReadUInt32LittleEndian(data);
-            ulong word1 = BinaryPrimitives.ReadUInt32LittleEndian(data[sizeof(uint)..]);
-            ulong word2 = BinaryPrimitives.ReadUInt32LittleEndian(data[(sizeof(uint) * 2)..]);
+            ulong word0 = reader.ReadUInt32();
+            ulong word1 = reader.ReadUInt32();
+            ulong word2 = reader.ReadUInt32();
 
             Position = word1;
             Position |= (word2 << 4) & 0x0f00000000;

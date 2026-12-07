@@ -1,7 +1,7 @@
 namespace Ryujinx.HLE.HOS.Services.Ectx
 {
     [Service("ectx:aw")] // 11.0.0+
-    partial class IWriterForApplication : IpcService
+    class IWriterForApplication : IpcService
     {
         public IWriterForApplication(ServiceCtx context) { }
 

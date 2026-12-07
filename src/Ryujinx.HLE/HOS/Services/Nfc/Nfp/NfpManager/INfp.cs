@@ -16,7 +16,7 @@ using System.Threading.Tasks;
 
 namespace Ryujinx.HLE.HOS.Services.Nfc.Nfp
 {
-    partial class INfp : IpcService
+    class INfp : IpcService
     {
 #pragma warning disable IDE0052 // Remove unread private member
         private ulong _appletResourceUserId;

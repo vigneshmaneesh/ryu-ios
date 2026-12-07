@@ -6,7 +6,6 @@ namespace Ryujinx.Memory
 {
     [SupportedOSPlatform("linux")]
     [SupportedOSPlatform("macos")]
-    [SupportedOSPlatform("ios")]
     public static partial class MemoryManagerUnixHelper
     {
         [Flags]
@@ -56,8 +55,6 @@ namespace Ryujinx.Memory
 
         public const int MADV_DONTNEED = 4;
         public const int MADV_REMOVE = 9;
-        public const int MADV_FREE_REUSABLE_DARWIN = 7;
-        public const int MADV_FREE_REUSE_DARWIN = 8;
 
         [LibraryImport("libc", EntryPoint = "mmap", SetLastError = true)]
         private static partial nint Internal_mmap(nint address, ulong length, MmapProts prot, int flags, int fd, long offset);
@@ -117,7 +114,7 @@ namespace Ryujinx.Memory
                 {
                     result |= MAP_ANONYMOUS_LINUX_GENERIC;
                 }
-                else if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+                else if (OperatingSystem.IsMacOS())
                 {
                     result |= MAP_ANONYMOUS_DARWIN;
                 }
@@ -133,7 +130,7 @@ namespace Ryujinx.Memory
                 {
                     result |= MAP_NORESERVE_LINUX_GENERIC;
                 }
-                else if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+                else if (OperatingSystem.IsMacOS())
                 {
                     result |= MAP_NORESERVE_DARWIN;
                 }
@@ -149,7 +146,7 @@ namespace Ryujinx.Memory
                 {
                     result |= MAP_UNLOCKED_LINUX_GENERIC;
                 }
-                else if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+                else if (OperatingSystem.IsMacOS())
                 {
                     // FIXME: Doesn't exist on Darwin
                 }

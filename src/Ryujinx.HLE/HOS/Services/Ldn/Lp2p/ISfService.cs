@@ -2,7 +2,7 @@ using Ryujinx.Common.Logging;
 
 namespace Ryujinx.HLE.HOS.Services.Ldn.Lp2p
 {
-    partial class ISfService : IpcService
+    class ISfService : IpcService
     {
         public ISfService(ServiceCtx context) { }
 

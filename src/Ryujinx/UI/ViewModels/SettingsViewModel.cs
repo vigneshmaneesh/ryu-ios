@@ -109,6 +109,31 @@ namespace Ryujinx.Ava.UI.ViewModels
             }
         }
 
+        public bool StartGamesInFullscreen
+        {
+            get => ConfigurationState.Instance.UI.StartFullscreen;
+            set
+            {
+                if (ConfigurationState.Instance.UI.StartFullscreen.Value != value)
+                {
+                    ConfigurationState.Instance.UI.StartFullscreen.Value = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+        public bool StartGamesWithoutUi
+        {
+            get => ConfigurationState.Instance.UI.StartNoUI;
+            set
+            {
+                if (ConfigurationState.Instance.UI.StartNoUI.Value != value)
+                {
+                    ConfigurationState.Instance.UI.StartNoUI.Value = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+
         public int GraphicsBackendMultithreadingIndex
         {
             get;
@@ -273,18 +298,19 @@ namespace Ryujinx.Ava.UI.ViewModels
         public bool EnableTrace { get; set; }
         public bool EnableGuest { get; set; }
         public bool EnableFsAccessLog { get; set; }
+        public bool EnableNetLog { get; set; }
         public bool EnableAvaloniaLog { get; set; }
         public bool EnableDebug { get; set; }
         public bool IsOpenAlEnabled { get; set; }
         public bool IsSoundIoEnabled { get; set; }
         public bool IsSDL3Enabled { get; set; }
-        public bool IsAVFoundationEnabled { get; set; }
+        public bool IsAudioToolboxEnabled { get; set; }
         public bool IsCustomResolutionScaleActive => _resolutionScale == 4;
         public bool IsScalingFilterActive => _scalingFilter == (int)Ryujinx.Common.Configuration.ScalingFilter.Fsr;
-
-        public bool IsVulkanSelected =>
-            GraphicsBackendIndex == 1 || (GraphicsBackendIndex == 0 && !OperatingSystem.IsMacOS());
+        public bool IsVulkanSelected => (GraphicsBackend)GraphicsBackendIndex == GraphicsBackend.Vulkan && !OperatingSystem.IsMacOS();
+ 
         public bool UseHypervisor { get; set; }
+        public bool GCLowLatency { get; set; }
         public bool DisableP2P { get; set; }
 
         public bool ShowDirtyHacks => ConfigurationState.Instance.Hacks.ShowDirtyHacks;
@@ -526,14 +552,14 @@ namespace Ryujinx.Ava.UI.ViewModels
             IsOpenAlEnabled = OpenALHardwareDeviceDriver.IsSupported;
             IsSoundIoEnabled = SoundIoHardwareDeviceDriver.IsSupported;
             IsSDL3Enabled = SDL3HardwareDeviceDriver.IsSupported;
-            IsAVFoundationEnabled = OperatingSystem.IsMacOS() && AppleHardwareDeviceDriver.IsSupported;
+            IsAudioToolboxEnabled = OperatingSystem.IsMacOS() && AppleHardwareDeviceDriver.IsSupported;
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 OnPropertyChanged(nameof(IsOpenAlEnabled));
                 OnPropertyChanged(nameof(IsSoundIoEnabled));
                 OnPropertyChanged(nameof(IsSDL3Enabled));
-                OnPropertyChanged(nameof(IsAVFoundationEnabled));
+                OnPropertyChanged(nameof(IsAudioToolboxEnabled));
             });
         }
 
@@ -636,6 +662,8 @@ namespace Ryujinx.Ava.UI.ViewModels
             HideCursor = (int)config.HideCursor.Value;
             UpdateCheckerType = (int)config.UpdateCheckerType.Value;
             FocusLostActionType = (int)config.FocusLostActionType.Value;
+            StartGamesInFullscreen = config.UI.StartFullscreen;
+            StartGamesWithoutUi = config.UI.StartNoUI;
 
             GameDirectories.Clear();
             GameDirectories.AddRange(config.UI.GameDirs.Value);
@@ -688,6 +716,7 @@ namespace Ryujinx.Ava.UI.ViewModels
             EnableLowPowerPptc = config.System.EnableLowPowerPtc;
             MemoryMode = (int)config.System.MemoryManagerMode.Value;
             UseHypervisor = config.System.UseHypervisor;
+            GCLowLatency = config.System.GCLowLatency;
             TurboMultiplier = config.System.TickScalar;
 
             // Graphics
@@ -725,6 +754,7 @@ namespace Ryujinx.Ava.UI.ViewModels
             EnableGuest = config.Logger.EnableGuest;
             EnableDebug = config.Logger.EnableDebug;
             EnableFsAccessLog = config.Logger.EnableFsAccessLog;
+            EnableNetLog = config.Logger.EnableNetLog;
             EnableAvaloniaLog = config.Logger.EnableAvaloniaLog;
             FsGlobalAccessLogMode = config.System.FsGlobalAccessLogMode;
             OpenglDebugLevel = (int)config.Logger.GraphicsDebugLevel.Value;
@@ -754,6 +784,8 @@ namespace Ryujinx.Ava.UI.ViewModels
             config.FocusLostActionType.Value = (FocusLostType)FocusLostActionType;
             config.UI.GameDirs.Value = [.. GameDirectories];
             config.UI.AutoloadDirs.Value = [.. AutoloadDirectories];
+            config.UI.StartFullscreen.Value = StartGamesInFullscreen;
+            config.UI.StartNoUI.Value = StartGamesWithoutUi;
 
             config.UI.BaseStyle.Value = BaseStyleIndex switch
             {
@@ -798,6 +830,7 @@ namespace Ryujinx.Ava.UI.ViewModels
             config.System.EnableLowPowerPtc.Value = EnableLowPowerPptc;
             config.System.MemoryManagerMode.Value = (MemoryManagerMode)MemoryMode;
             config.System.UseHypervisor.Value = UseHypervisor;
+            config.System.GCLowLatency.Value = GCLowLatency;
             config.System.TickScalar.Value = TurboMultiplier;
 
             // Graphics
@@ -848,6 +881,7 @@ namespace Ryujinx.Ava.UI.ViewModels
             config.Logger.EnableGuest.Value = EnableGuest;
             config.Logger.EnableDebug.Value = EnableDebug;
             config.Logger.EnableFsAccessLog.Value = EnableFsAccessLog;
+            config.Logger.EnableNetLog.Value = EnableNetLog;
             config.Logger.EnableAvaloniaLog.Value = EnableAvaloniaLog;
             config.System.FsGlobalAccessLogMode.Value = FsGlobalAccessLogMode;
             config.Logger.GraphicsDebugLevel.Value = (GraphicsDebugLevel)OpenglDebugLevel;

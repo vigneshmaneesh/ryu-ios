@@ -17,7 +17,7 @@ using System.Text;
 
 namespace Ryujinx.HLE.HOS.Services.Vi.RootService
 {
-    partial class IApplicationDisplayService : IpcService
+    class IApplicationDisplayService : IpcService
     {
         private readonly ViServiceType _serviceType;
 

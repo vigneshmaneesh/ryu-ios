@@ -235,7 +235,7 @@ namespace Ryujinx.Graphics.Vulkan
 
             // Check stage bindings
 
-            _uniformMirrored.Union(_uniformSet).SignalSet((int binding, int count) =>
+            _uniformMirrored.Union(_uniformSet).SignalSet((binding, count) =>
             {
                 for (int i = 0; i < count; i++)
                 {
@@ -257,7 +257,7 @@ namespace Ryujinx.Graphics.Vulkan
                 }
             });
 
-            _storageMirrored.Union(_storageSet).SignalSet((int binding, int count) =>
+            _storageMirrored.Union(_storageSet).SignalSet((binding, count) =>
             {
                 for (int i = 0; i < count; i++)
                 {
@@ -301,13 +301,13 @@ namespace Ryujinx.Graphics.Vulkan
                     {
                         for (int i = 0; i < segment.Count; i++)
                         {
-                            ref var texture = ref _textureRefs[segment.Binding + i];
+                            ref TextureRef texture = ref _textureRefs[segment.Binding + i];
                             texture.View?.PrepareForUsage(cbs, texture.Stage.ConvertToPipelineStageFlags(), FeedbackLoopHazards);
                         }
                     }
                     else
                     {
-                        ref var arrayRef = ref _textureArrayRefs[segment.Binding];
+                        ref ArrayRef<TextureArray> arrayRef = ref _textureArrayRefs[segment.Binding];
                         PipelineStageFlags stageFlags = arrayRef.Stage.ConvertToPipelineStageFlags();
                         arrayRef.Array?.QueueWriteToReadBarriers(cbs, stageFlags);
                     }
@@ -322,13 +322,13 @@ namespace Ryujinx.Graphics.Vulkan
                     {
                         for (int i = 0; i < segment.Count; i++)
                         {
-                            ref var image = ref _imageRefs[segment.Binding + i];
+                            ref ImageRef image = ref _imageRefs[segment.Binding + i];
                             image.View?.PrepareForUsage(cbs, image.Stage.ConvertToPipelineStageFlags(), FeedbackLoopHazards);
                         }
                     }
                     else
                     {
-                        ref var arrayRef = ref _imageArrayRefs[segment.Binding];
+                        ref ArrayRef<ImageArray> arrayRef = ref _imageArrayRefs[segment.Binding];
                         PipelineStageFlags stageFlags = arrayRef.Stage.ConvertToPipelineStageFlags();
                         arrayRef.Array?.QueueWriteToReadBarriers(cbs, stageFlags);
                     }
@@ -372,49 +372,6 @@ namespace Ryujinx.Graphics.Vulkan
             if (++_pdSequence == 0)
             {
                 _pdSequence = 1;
-            }
-        }
-
-        public void CopyFrom(DescriptorSetUpdater other)
-        {
-            _program = other._program;
-
-            Array.Copy(other._uniformBufferRefs, _uniformBufferRefs, _uniformBufferRefs.Length);
-            Array.Copy(other._storageBufferRefs, _storageBufferRefs, _storageBufferRefs.Length);
-            Array.Copy(other._textureRefs, _textureRefs, _textureRefs.Length);
-            Array.Copy(other._imageRefs, _imageRefs, _imageRefs.Length);
-            Array.Copy(other._bufferTextureRefs, _bufferTextureRefs, _bufferTextureRefs.Length);
-            Array.Copy(other._bufferImageRefs, _bufferImageRefs, _bufferImageRefs.Length);
-
-            _textureArrayRefs = new ArrayRef<TextureArray>[other._textureArrayRefs.Length];
-            _imageArrayRefs = new ArrayRef<ImageArray>[other._imageArrayRefs.Length];
-            _textureArrayExtraRefs = new ArrayRef<TextureArray>[other._textureArrayExtraRefs.Length];
-            _imageArrayExtraRefs = new ArrayRef<ImageArray>[other._imageArrayExtraRefs.Length];
-
-            Array.Copy(other._textureArrayRefs, _textureArrayRefs, _textureArrayRefs.Length);
-            Array.Copy(other._imageArrayRefs, _imageArrayRefs, _imageArrayRefs.Length);
-            Array.Copy(other._textureArrayExtraRefs, _textureArrayExtraRefs, _textureArrayExtraRefs.Length);
-            Array.Copy(other._imageArrayExtraRefs, _imageArrayExtraRefs, _imageArrayExtraRefs.Length);
-
-            Array.Copy(other._uniformBuffers, _uniformBuffers, _uniformBuffers.Length);
-            Array.Copy(other._storageBuffers, _storageBuffers, _storageBuffers.Length);
-            Array.Copy(other._textures, _textures, _textures.Length);
-            Array.Copy(other._images, _images, _images.Length);
-            Array.Copy(other._bufferTextures, _bufferTextures, _bufferTextures.Length);
-            Array.Copy(other._bufferImages, _bufferImages, _bufferImages.Length);
-            Array.Copy(other._uniformSetPd, _uniformSetPd, _uniformSetPd.Length);
-
-            _uniformSet = other._uniformSet;
-            _storageSet = other._storageSet;
-            _uniformMirrored = other._uniformMirrored;
-            _storageMirrored = other._storageMirrored;
-            _pdSequence = other._pdSequence;
-            _updateDescriptorCacheCbIndex = true;
-            _dirty = DirtyFlags.All;
-
-            if (FeedbackLoopHazards != null)
-            {
-                FeedbackLoopHazards.Clear();
             }
         }
 
@@ -467,8 +424,8 @@ namespace Ryujinx.Graphics.Vulkan
         {
             for (int i = 0; i < buffers.Length; i++)
             {
-                var assignment = buffers[i];
-                var buffer = assignment.Range;
+                BufferAssignment assignment = buffers[i];
+                BufferRange buffer = assignment.Range;
                 int index = assignment.Binding;
 
                 Auto<DisposableBuffer> vkBuffer = buffer.Handle == BufferHandle.Null
@@ -483,7 +440,7 @@ namespace Ryujinx.Graphics.Vulkan
                     Range = (ulong)buffer.Size,
                 };
 
-                var newRef = new BufferRef(vkBuffer, ref buffer);
+                BufferRef newRef = new(vkBuffer, ref buffer);
 
                 ref DescriptorBufferInfo currentInfo = ref _storageBuffers[index];
 
@@ -503,7 +460,7 @@ namespace Ryujinx.Graphics.Vulkan
         {
             for (int i = 0; i < buffers.Length; i++)
             {
-                var vkBuffer = buffers[i];
+                Auto<DisposableBuffer> vkBuffer = buffers[i];
                 int index = first + i;
 
                 ref BufferRef currentBufferRef = ref _storageBufferRefs[index];
@@ -676,8 +633,8 @@ namespace Ryujinx.Graphics.Vulkan
         {
             for (int i = 0; i < buffers.Length; i++)
             {
-                var assignment = buffers[i];
-                var buffer = assignment.Range;
+                BufferAssignment assignment = buffers[i];
+                BufferRange buffer = assignment.Range;
                 int index = assignment.Binding;
 
                 Auto<DisposableBuffer> vkBuffer = buffer.Handle == BufferHandle.Null
@@ -721,9 +678,9 @@ namespace Ryujinx.Graphics.Vulkan
                 return;
             }
 
-            var program = _program;
+            ShaderCollection program = _program;
 
-            if (_dirty.HasFlag(DirtyFlags.Uniform))
+            if ((_dirty & DirtyFlags.Uniform) == DirtyFlags.Uniform)
             {
                 if (program.UsePushDescriptors)
                 {
@@ -731,58 +688,30 @@ namespace Ryujinx.Graphics.Vulkan
                 }
                 else
                 {
-                    try
-                    {
-                        UpdateAndBind(cbs, program, PipelineBase.UniformSetIndex, pbp);
-                    }
-                    catch
-                    {
-                        UpdateAndBind(cbs, PipelineBase.UniformSetIndex, pbp);
-                    }
+                    UpdateAndBind(cbs, program, PipelineBase.UniformSetIndex, pbp);
                 }
             }
 
-            if (_dirty.HasFlag(DirtyFlags.Storage))
+            if ((_dirty & DirtyFlags.Storage) == DirtyFlags.Storage)
             {
-                try
+                UpdateAndBind(cbs, program, PipelineBase.StorageSetIndex, pbp);
+            }
+
+            if ((_dirty & DirtyFlags.Texture) == DirtyFlags.Texture)
+            {
+                if (program.UpdateTexturesWithoutTemplate)
                 {
-                    UpdateAndBind(cbs, program, PipelineBase.StorageSetIndex, pbp);
+                    UpdateAndBindTexturesWithoutTemplate(cbs, program, pbp);
                 }
-                catch
+                else
                 {
-                    UpdateAndBind(cbs, PipelineBase.StorageSetIndex, pbp);
+                    UpdateAndBind(cbs, program, PipelineBase.TextureSetIndex, pbp);
                 }
             }
 
-            if (_dirty.HasFlag(DirtyFlags.Texture))
-                {
-                    if (program.UpdateTexturesWithoutTemplate)
-                    {
-                        UpdateAndBindTexturesWithoutTemplate(cbs, program, pbp);
-                    }
-                    else
-                    {
-                        try
-                        {
-                            UpdateAndBind(cbs, program, PipelineBase.TextureSetIndex, pbp);
-                        }
-                        catch
-                        {
-                            UpdateAndBind(cbs, PipelineBase.TextureSetIndex, pbp);
-                        }
-                    }
-                }
-
-            if (_dirty.HasFlag(DirtyFlags.Image))
+            if ((_dirty & DirtyFlags.Image) == DirtyFlags.Image)
             {
-                try
-                {
-                    UpdateAndBind(cbs, program, PipelineBase.ImageSetIndex, pbp);
-                }
-                catch 
-                {
-                    UpdateAndBind(cbs, PipelineBase.ImageSetIndex, pbp);
-                }
+                UpdateAndBind(cbs, program, PipelineBase.ImageSetIndex, pbp);
             }
 
             if (program.BindingSegments.Length > PipelineBase.DescriptorSetLayouts)
@@ -831,14 +760,14 @@ namespace Ryujinx.Graphics.Vulkan
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void UpdateAndBind(CommandBufferScoped cbs, ShaderCollection program, int setIndex, PipelineBindPoint pbp)
         {
-            var bindingSegments = program.BindingSegments[setIndex];
+            ResourceBindingSegment[] bindingSegments = program.BindingSegments[setIndex];
 
             if (bindingSegments.Length == 0)
             {
                 return;
             }
 
-            var dummyBuffer = _dummyBuffer?.GetBuffer();
+            Auto<DisposableBuffer> dummyBuffer = _dummyBuffer?.GetBuffer();
 
             if (_updateDescriptorCacheCbIndex)
             {
@@ -846,7 +775,7 @@ namespace Ryujinx.Graphics.Vulkan
                 program.UpdateDescriptorCacheCommandBufferIndex(cbs.CommandBufferIndex);
             }
 
-            var dsc = program.GetNewDescriptorSetCollection(setIndex, out var isNew).Get(cbs);
+            DescriptorSetCollection dsc = program.GetNewDescriptorSetCollection(setIndex, out bool isNew).Get(cbs);
 
             if (!program.HasMinimalLayout)
             {
@@ -895,7 +824,7 @@ namespace Ryujinx.Graphics.Vulkan
 
                         if (_storageSet.Set(index))
                         {
-                            ref var info = ref _storageBuffers[index];
+                            ref DescriptorBufferInfo info = ref _storageBuffers[index];
 
                             bool mirrored = UpdateBuffer(cbs,
                                 ref info,
@@ -921,9 +850,8 @@ namespace Ryujinx.Graphics.Vulkan
 
                             for (int i = 0; i < count; i++)
                             {
-                                int index = binding + i;
-                                ref var texture = ref textures[index];
-                                ref var refs = ref _textureRefs[index];
+                                ref DescriptorImageInfo texture = ref textures[i];
+                                ref TextureRef refs = ref _textureRefs[binding + i];
 
                                 texture.ImageView = refs.ImageView?.Get(cbs).Value ?? default;
                                 texture.Sampler = refs.Sampler?.Get(cbs).Value ?? default;
@@ -939,7 +867,7 @@ namespace Ryujinx.Graphics.Vulkan
                                 }
                             }
 
-                            tu.Push<DescriptorImageInfo>(textures.Slice(binding, count));
+                            tu.Push<DescriptorImageInfo>(textures[..count]);
                         }
                         else
                         {
@@ -947,11 +875,10 @@ namespace Ryujinx.Graphics.Vulkan
 
                             for (int i = 0; i < count; i++)
                             {
-                                int index = binding + i;
-                                bufferTextures[index] = _bufferTextureRefs[index]?.GetBufferView(cbs, false) ?? default;
+                                bufferTextures[i] = _bufferTextureRefs[binding + i]?.GetBufferView(cbs, false) ?? default;
                             }
 
-                            tu.Push<BufferView>(bufferTextures.Slice(binding, count));
+                            tu.Push<BufferView>(bufferTextures[..count]);
                         }
                     }
                     else
@@ -976,11 +903,10 @@ namespace Ryujinx.Graphics.Vulkan
 
                             for (int i = 0; i < count; i++)
                             {
-                                int index = binding + i;
-                                images[index].ImageView = _imageRefs[index].ImageView?.Get(cbs).Value ?? _dummyTexture.GetImageView().Get(cbs).Value;
+                                images[i].ImageView = _imageRefs[binding + i].ImageView?.Get(cbs).Value ?? default;
                             }
 
-                            tu.Push<DescriptorImageInfo>(images.Slice(binding, count));
+                            tu.Push<DescriptorImageInfo>(images[..count]);
                         }
                         else
                         {
@@ -988,11 +914,10 @@ namespace Ryujinx.Graphics.Vulkan
 
                             for (int i = 0; i < count; i++)
                             {
-                                int index = binding + i;
-                                bufferImages[index] = _bufferImageRefs[index]?.GetBufferView(cbs, true) ?? default;
+                                bufferImages[i] = _bufferImageRefs[binding + i]?.GetBufferView(cbs, true) ?? default;
                             }
 
-                            tu.Push<BufferView>(bufferImages.Slice(binding, count));
+                            tu.Push<BufferView>(bufferImages[..count]);
                         }
                     }
                     else
@@ -1009,7 +934,7 @@ namespace Ryujinx.Graphics.Vulkan
                 }
             }
 
-            var sets = dsc.GetSets();
+            DescriptorSet[] sets = dsc.GetSets();
             _templateUpdater.Commit(_gd, _device, sets[0]);
 
             _gd.Api.CmdBindDescriptorSets(cbs.CommandBuffer, pbp, _program.PipelineLayout, (uint)setIndex, 1, sets, 0, ReadOnlySpan<uint>.Empty);
@@ -1018,7 +943,7 @@ namespace Ryujinx.Graphics.Vulkan
         private void UpdateAndBindTexturesWithoutTemplate(CommandBufferScoped cbs, ShaderCollection program, PipelineBindPoint pbp)
         {
             int setIndex = PipelineBase.TextureSetIndex;
-            var bindingSegments = program.BindingSegments[setIndex];
+            ResourceBindingSegment[] bindingSegments = program.BindingSegments[setIndex];
 
             if (bindingSegments.Length == 0)
             {
@@ -1031,7 +956,7 @@ namespace Ryujinx.Graphics.Vulkan
                 program.UpdateDescriptorCacheCommandBufferIndex(cbs.CommandBufferIndex);
             }
 
-            var dsc = program.GetNewDescriptorSetCollection(setIndex, out _).Get(cbs);
+            DescriptorSetCollection dsc = program.GetNewDescriptorSetCollection(setIndex, out _).Get(cbs);
 
             foreach (ResourceBindingSegment segment in bindingSegments)
             {
@@ -1046,11 +971,11 @@ namespace Ryujinx.Graphics.Vulkan
 
                         for (int i = 0; i < count; i++)
                         {
-                            ref var texture = ref textures[i];
-                            ref var refs = ref _textureRefs[binding + i];
+                            ref DescriptorImageInfo texture = ref textures[i];
+                            ref TextureRef refs = ref _textureRefs[binding + i];
 
-                            texture.ImageView = refs.ImageView?.Get(cbs).Value ?? _dummyTexture.GetImageView().Get(cbs).Value;
-                            texture.Sampler = refs.Sampler?.Get(cbs).Value ?? _dummySampler.GetSampler().Get(cbs).Value;
+                            texture.ImageView = refs.ImageView?.Get(cbs).Value ?? default;
+                            texture.Sampler = refs.Sampler?.Get(cbs).Value ?? default;
 
                             if (texture.ImageView.Handle == 0)
                             {
@@ -1090,193 +1015,7 @@ namespace Ryujinx.Graphics.Vulkan
                 }
             }
 
-            var sets = dsc.GetSets();
-
-            _gd.Api.CmdBindDescriptorSets(cbs.CommandBuffer, pbp, _program.PipelineLayout, (uint)setIndex, 1, sets, 0, ReadOnlySpan<uint>.Empty);
-        }
-
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void UpdateAndBind(CommandBufferScoped cbs, int setIndex, PipelineBindPoint pbp)
-        {
-            var program = _program;
-            var bindingSegments = program.BindingSegments[setIndex];
-
-            if (bindingSegments.Length == 0)
-            {
-                return;
-            }
-
-            var dummyBuffer = _dummyBuffer?.GetBuffer();
-
-            if (_updateDescriptorCacheCbIndex)
-            {
-                _updateDescriptorCacheCbIndex = false;
-                program.UpdateDescriptorCacheCommandBufferIndex(cbs.CommandBufferIndex);
-            }
-
-            var dsc = program.GetNewDescriptorSetCollection(setIndex, out var isNew).Get(cbs);
-            
-            var dummyImageInfo = new DescriptorImageInfo
-            {
-                ImageView = _dummyTexture.GetImageView().Get(cbs).Value,
-                Sampler = _dummySampler.GetSampler().Get(cbs).Value,
-                ImageLayout = ImageLayout.General
-            };
-
-            foreach (ResourceBindingSegment segment in bindingSegments)
-            {
-                int binding = segment.Binding;
-                int count = segment.Count;
-
-                if (setIndex == PipelineBase.UniformSetIndex)
-                {
-                    for (int i = 0; i < count; i++)
-                    {
-                        int index = binding + i;
-
-                        if (_uniformSet.Set(index))
-                        {
-                            ref BufferRef buffer = ref _uniformBufferRefs[index];
-
-                            bool mirrored = UpdateBuffer(cbs, ref _uniformBuffers[index], ref buffer, dummyBuffer, true);
-
-                            _uniformMirrored.Set(index, mirrored);
-                        }
-                    }
-
-                    ReadOnlySpan<DescriptorBufferInfo> uniformBuffers = _uniformBuffers;
-                    dsc.UpdateBuffers(0, binding, uniformBuffers.Slice(binding, count), DescriptorType.UniformBuffer);
-                }
-                else if (setIndex == PipelineBase.StorageSetIndex)
-                {
-                    for (int i = 0; i < count; i++)
-                    {
-                        int index = binding + i;
-
-                        ref BufferRef buffer = ref _storageBufferRefs[index];
-
-                        if (_storageSet.Set(index))
-                        {
-                            ref var info = ref _storageBuffers[index];
-
-                            bool mirrored = UpdateBuffer(cbs,
-                                ref info,
-                                ref _storageBufferRefs[index],
-                                dummyBuffer,
-                                !buffer.Write && info.Range <= StorageBufferMaxMirrorable);
-
-                            _storageMirrored.Set(index, mirrored);
-                        }
-                    }
-
-                    ReadOnlySpan<DescriptorBufferInfo> storageBuffers = _storageBuffers;
-                    dsc.UpdateBuffers(0, binding, storageBuffers.Slice(binding, count), DescriptorType.StorageBuffer);
-                }
-                else if (setIndex == PipelineBase.TextureSetIndex)
-                {
-                    if (!segment.IsArray)
-                    {
-                        if (segment.Type != ResourceType.BufferTexture)
-                        {
-                            for (int i = 0; i < count; i++)
-                            {
-                                int index = binding + i;
-                                ref var textureRef = ref _textureRefs[index];
-
-                                var imageView = textureRef.ImageView?.Get(cbs).Value ?? dummyImageInfo.ImageView;
-                                var sampler = textureRef.Sampler?.Get(cbs).Value ?? dummyImageInfo.Sampler;
-
-                                var imageInfo = new DescriptorImageInfo
-                                {
-                                    ImageView = imageView.Handle != 0 ? imageView : dummyImageInfo.ImageView,
-                                    Sampler = sampler.Handle != 0 ? sampler : dummyImageInfo.Sampler,
-                                    ImageLayout = ImageLayout.General
-                                };
-
-                                dsc.UpdateImages(0, index, new[] { imageInfo }, DescriptorType.CombinedImageSampler);
-                            }
-                        }
-                        else
-                        {
-                            for (int i = 0; i < count; i++)
-                            {
-                                int index = binding + i;
-                                var bufferView = _bufferTextureRefs[index]?.GetBufferView(cbs, false) ?? default(BufferView);
-                                dsc.UpdateBufferImages(0, index, new[] { bufferView }, DescriptorType.UniformTexelBuffer);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        var arrayRef = _textureArrayRefs[binding];
-
-                        if (segment.Type != ResourceType.BufferTexture)
-                        {
-                            var imageInfos = arrayRef.Array.GetImageInfos(_gd, cbs, _dummyTexture, _dummySampler);
-                            if (imageInfos != null)
-                            {
-                                for (int i = 0; i < imageInfos.Length && i < count; i++)
-                                {
-                                    dsc.UpdateImages(0, binding + i, new[] { imageInfos[i] }, DescriptorType.CombinedImageSampler);
-                                }
-                            }
-                            else
-                            {
-                                for (int i = 0; i < count; i++)
-                                {
-                                    dsc.UpdateImages(0, binding + i, new[] { dummyImageInfo }, DescriptorType.CombinedImageSampler);
-                                }
-                            }
-                        }
-                        else
-                        {
-                            var bufferViews = arrayRef.Array.GetBufferViews(cbs);
-                            if (bufferViews != null)
-                            {
-                                for (int i = 0; i < bufferViews.Length && i < count; i++)
-                                {
-                                    dsc.UpdateBufferImages(0, binding + i, new[] { bufferViews[i] }, DescriptorType.UniformTexelBuffer);
-                                }
-                            }
-                            else
-                            {
-                                for (int i = 0; i < count; i++)
-                                {
-                                    dsc.UpdateBufferImages(0, binding + i, new[] { default(BufferView) }, DescriptorType.UniformTexelBuffer);
-                                }
-                            }
-                        }
-                    }
-                }
-                else if (setIndex == PipelineBase.ImageSetIndex)
-                {
-                    if (segment.Type != ResourceType.BufferImage)
-                    {
-                        Span<DescriptorImageInfo> images = _images;
-
-                        for (int i = 0; i < count; i++)
-                        {
-                            images[i].ImageView = _imageRefs[binding + i].ImageView?.Get(cbs).Value ?? dummyImageInfo.ImageView;
-                        }
-
-                        dsc.UpdateImages(0, binding, images[..count], DescriptorType.StorageImage);
-                    }
-                    else
-                    {
-                        Span<BufferView> bufferImages = _bufferImages;
-
-                        for (int i = 0; i < count; i++)
-                        {
-                            bufferImages[i] = _bufferImageRefs[binding + i]?.GetBufferView(cbs, true) ?? default;
-                        }
-
-                        dsc.UpdateBufferImages(0, binding, bufferImages[..count], DescriptorType.StorageTexelBuffer);
-                    }
-                }
-            }
-
-            var sets = dsc.GetSets();
+            DescriptorSet[] sets = dsc.GetSets();
 
             _gd.Api.CmdBindDescriptorSets(cbs.CommandBuffer, pbp, _program.PipelineLayout, (uint)setIndex, 1, sets, 0, ReadOnlySpan<uint>.Empty);
         }

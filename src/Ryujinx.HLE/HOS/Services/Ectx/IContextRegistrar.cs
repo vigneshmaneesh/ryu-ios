@@ -4,7 +4,7 @@ using Ryujinx.Horizon.Common;
 
 namespace Ryujinx.HLE.HOS.Services.Ectx
 {
-    partial class IContextRegistrar : DisposableIpcService
+    class IContextRegistrar : DisposableIpcService
     {
         public IContextRegistrar(ServiceCtx context) { }
 

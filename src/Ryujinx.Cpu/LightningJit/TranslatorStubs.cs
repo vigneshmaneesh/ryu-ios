@@ -19,13 +19,14 @@ namespace Ryujinx.Cpu.LightningJit
     {
         private delegate ulong GetFunctionAddressDelegate(nint framePointer, ulong address);
 
+        private readonly JitCache _jitCache;
+        
         private readonly Lazy<nint> _slowDispatchStub;
 
         private bool _disposed;
 
         private readonly IAddressTable<ulong> _functionTable;
         private readonly NoWxCache _noWxCache;
-        private readonly DualMappedNoWxCache _dualMappedNoWxCache;
         private readonly GetFunctionAddressDelegate _getFunctionAddressRef;
         private readonly nint _getFunctionAddress;
         private readonly Lazy<nint> _dispatchStub;
@@ -77,35 +78,18 @@ namespace Ryujinx.Cpu.LightningJit
         /// Initializes a new instance of the <see cref="TranslatorStubs"/> class with the specified
         /// <see cref="Translator"/> instance.
         /// </summary>
+        /// <param name="jitCache">Jit cache to map functions in</param>
         /// <param name="functionTable">Function table used to store pointers to the functions that the guest code will call</param>
         /// <param name="noWxCache">Cache used on platforms that enforce W^X, otherwise should be null</param>
         /// <exception cref="ArgumentNullException"><paramref name="translator"/> is null</exception>
-        public TranslatorStubs(IAddressTable<ulong> functionTable, NoWxCache noWxCache)
+        public TranslatorStubs(JitCache jitCache, IAddressTable<ulong> functionTable, NoWxCache noWxCache)
         {
             ArgumentNullException.ThrowIfNull(functionTable);
+
+            _jitCache = jitCache;
 
             _functionTable = functionTable;
             _noWxCache = noWxCache;
-            _getFunctionAddressRef = NativeInterface.GetFunctionAddress;
-            _getFunctionAddress = Marshal.GetFunctionPointerForDelegate(_getFunctionAddressRef);
-            _slowDispatchStub = new(GenerateSlowDispatchStub, isThreadSafe: true);
-            _dispatchStub = new(GenerateDispatchStub, isThreadSafe: true);
-            _dispatchLoop = new(GenerateDispatchLoop, isThreadSafe: true);
-        }
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="TranslatorStubs"/> class with the specified
-        /// <see cref="Translator"/> instance.
-        /// </summary>
-        /// <param name="functionTable">Function table used to store pointers to the functions that the guest code will call</param>
-        /// <param name="noWxCache">Cache used on platforms that enforce W^X, otherwise should be null</param>
-        /// <exception cref="ArgumentNullException"><paramref name="translator"/> is null</exception>
-        public TranslatorStubs(IAddressTable<ulong> functionTable, DualMappedNoWxCache dualMappedNoWxCache)
-        {
-            ArgumentNullException.ThrowIfNull(functionTable);
-
-            _functionTable = functionTable;
-            _dualMappedNoWxCache = dualMappedNoWxCache;
             _getFunctionAddressRef = NativeInterface.GetFunctionAddress;
             _getFunctionAddress = Marshal.GetFunctionPointerForDelegate(_getFunctionAddressRef);
             _slowDispatchStub = new(GenerateSlowDispatchStub, isThreadSafe: true);
@@ -130,16 +114,16 @@ namespace Ryujinx.Cpu.LightningJit
         {
             if (!_disposed)
             {
-                if (_noWxCache == null || _dualMappedNoWxCache == null)
+                if (_noWxCache == null)
                 {
                     if (_dispatchStub.IsValueCreated)
                     {
-                        JitCache.Unmap(_dispatchStub.Value);
+                        _jitCache.Unmap(_dispatchStub.Value);
                     }
 
                     if (_dispatchLoop.IsValueCreated)
                     {
-                        JitCache.Unmap(Marshal.GetFunctionPointerForDelegate(_dispatchLoop.Value));
+                        _jitCache.Unmap(Marshal.GetFunctionPointerForDelegate(_dispatchLoop.Value));
                     }
                 }
 
@@ -382,13 +366,9 @@ namespace Ryujinx.Cpu.LightningJit
             {
                 return _noWxCache.MapPageAligned(code);
             }
-            if (_dualMappedNoWxCache != null && OperatingSystem.IsIOS())
-            {
-                return _dualMappedNoWxCache.MapPageAligned(code);
-            }
             else
             {
-                return JitCache.Map(code);
+                return _jitCache.Map(code);
             }
         }
 

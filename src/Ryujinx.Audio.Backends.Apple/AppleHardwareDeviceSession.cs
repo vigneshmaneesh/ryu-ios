@@ -1,39 +1,46 @@
-using Ryujinx.Audio.Backends.Apple.Native;
 using Ryujinx.Audio.Backends.Common;
 using Ryujinx.Audio.Common;
-using Ryujinx.Common.Logging;
 using Ryujinx.Memory;
 using System;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Threading;
+using System.Runtime.Versioning;
+using static Ryujinx.Audio.Backends.Apple.Native.AudioToolbox;
 
 namespace Ryujinx.Audio.Backends.Apple
 {
     [SupportedOSPlatform("macos")]
     [SupportedOSPlatform("ios")]
-    sealed unsafe class AppleHardwareDeviceSession : HardwareDeviceSessionOutputBase
+    class AppleHardwareDeviceSession : HardwareDeviceSessionOutputBase
     {
+        private const int NumBuffers = 3;
+
         private readonly AppleHardwareDeviceDriver _driver;
-        private readonly ConcurrentQueue<AppleAudioBuffer> _queuedBuffers;
+        private readonly ConcurrentQueue<AppleAudioBuffer> _queuedBuffers = new();
+        private readonly DynamicRingBuffer _ringBuffer = new();
         private readonly ManualResetEvent _updateRequiredEvent;
-        private readonly int _bytesPerFrame;
-        private readonly object _lock;
 
-        private readonly AVFoundation.CompletionCallback _completionCallback;
+        private readonly AudioQueueOutputCallback _callbackDelegate;
         private readonly GCHandle _gcHandle;
-        private readonly GCHandle _completionCallbackHandle;
 
-        private nint _engine;
-        private nint _playerNode;
-        private nint _format;
-        private nint _completionBlock;
+        private nint _audioQueue;
+        private readonly nint[] _audioQueueBuffers = new nint[NumBuffers];
+        private readonly int[] _bufferBytesFilled = new int[NumBuffers];
+
+        private readonly int _bytesPerFrame;
 
         private ulong _playedSampleCount;
         private bool _started;
-        private bool _disposed;
-        private float _volume;
+        private float _volume = 1f;
+
+        private readonly object _lock = new();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void AudioQueueOutputCallback(
+            nint userData,
+            nint audioQueue,
+            nint buffer);
 
         public AppleHardwareDeviceSession(
             AppleHardwareDeviceDriver driver,
@@ -44,186 +51,179 @@ namespace Ryujinx.Audio.Backends.Apple
             : base(memoryManager, requestedSampleFormat, requestedSampleRate, requestedChannelCount)
         {
             _driver = driver;
-            _queuedBuffers = new ConcurrentQueue<AppleAudioBuffer>();
             _updateRequiredEvent = driver.GetUpdateRequiredEvent();
+            _callbackDelegate = OutputCallback;
             _bytesPerFrame = BackendHelper.GetSampleSize(requestedSampleFormat) * (int)requestedChannelCount;
-            _lock = new object();
-            _completionCallback = OnBufferCompleted;
-            _gcHandle = GCHandle.Alloc(this);
-            _completionBlock = AVFoundation.CreateCompletionBlock(GCHandle.ToIntPtr(_gcHandle), _completionCallback, out _completionCallbackHandle);
-            _volume = 1f;
 
-            SetupAudioEngine();
+            _gcHandle = GCHandle.Alloc(this, GCHandleType.Normal);
+
+            SetupAudioQueue();
         }
 
-        private void SetupAudioEngine()
+        private void SetupAudioQueue()
         {
             lock (_lock)
             {
-                _engine = AVFoundation.Init(AVFoundation.Alloc("AVAudioEngine"));
-                _playerNode = AVFoundation.Init(AVFoundation.Alloc("AVAudioPlayerNode"));
-                _format = AVFoundation.InitAudioFormat(
-                    AVFoundation.Alloc("AVAudioFormat"),
-                    AppleHardwareDeviceDriver.GetAudioFormat(RequestedSampleFormat),
+                AudioStreamBasicDescription format = AppleHardwareDeviceDriver.GetAudioFormat(
+                    RequestedSampleFormat,
                     RequestedSampleRate,
                     RequestedChannelCount);
 
-                if (_engine == nint.Zero || _playerNode == nint.Zero || _format == nint.Zero)
+                nint callbackPtr = Marshal.GetFunctionPointerForDelegate(_callbackDelegate);
+                nint userData = GCHandle.ToIntPtr(_gcHandle);
+
+                int result = AudioQueueNewOutput(
+                    ref format,
+                    callbackPtr,
+                    userData,
+                    nint.Zero,
+                    nint.Zero,
+                    0,
+                    out _audioQueue);
+
+                if (result != 0)
                 {
-                    throw new InvalidOperationException("Failed to initialize AVFoundation audio objects.");
+                    throw new InvalidOperationException($"AudioQueueNewOutput failed: {result}");
                 }
 
-                AVFoundation.AttachNode(_engine, _playerNode);
-                AVFoundation.Connect(_engine, _playerNode, AVFoundation.MainMixerNode(_engine), _format);
-                AVFoundation.Prepare(_engine);
+                uint framesPerBuffer = RequestedSampleRate / 100;
+                uint bufferSize = framesPerBuffer * (uint)_bytesPerFrame;
 
-                if (!AVFoundation.Start(_engine, out nint error))
+                for (int i = 0; i < NumBuffers; i++)
                 {
-                    string errorMessage = error != nint.Zero ? $" Error object: 0x{error:x}." : string.Empty;
+                    AudioQueueAllocateBuffer(_audioQueue, bufferSize, out _audioQueueBuffers[i]);
+                    _bufferBytesFilled[i] = 0;
 
-                    throw new InvalidOperationException($"AVAudioEngine failed to start.{errorMessage}");
+                    PrimeBuffer(_audioQueueBuffers[i], i);
                 }
-
-                UpdateEffectiveVolume();
             }
         }
 
-        private static void OnBufferCompleted(nint block)
+        private unsafe void PrimeBuffer(nint bufferPtr, int bufferIndex)
         {
-            nint context = AVFoundation.GetBlockContext(block);
+            AudioQueueBuffer* buffer = (AudioQueueBuffer*)bufferPtr;
 
-            if (context == nint.Zero)
+            int capacityBytes = (int)buffer->AudioDataBytesCapacity;
+            int framesPerBuffer = capacityBytes / _bytesPerFrame;
+
+            int availableFrames = _ringBuffer.Length / _bytesPerFrame;
+            int framesToRead = Math.Min(availableFrames, framesPerBuffer);
+            int bytesToRead = framesToRead * _bytesPerFrame;
+
+            Span<byte> dst = new((void*)buffer->AudioData, capacityBytes);
+            dst.Clear();
+
+            if (bytesToRead > 0)
             {
-                return;
+                Span<byte> audio = dst.Slice(0, bytesToRead);
+                _ringBuffer.Read(audio, 0, bytesToRead);
+                ApplyVolume(buffer->AudioData, bytesToRead);
             }
 
-            if (GCHandle.FromIntPtr(context).Target is AppleHardwareDeviceSession session)
-            {
-                session.CompleteQueuedBuffer();
-            }
+            buffer->AudioDataByteSize = (uint)capacityBytes;
+            _bufferBytesFilled[bufferIndex] = bytesToRead;
+
+            AudioQueueEnqueueBuffer(_audioQueue, bufferPtr, 0, nint.Zero);
         }
 
-        private void CompleteQueuedBuffer()
+        private void OutputCallback(nint userData, nint audioQueue, nint bufferPtr)
         {
-            if (_disposed)
-            {
+            if (!_started || bufferPtr == nint.Zero)
                 return;
+
+            int bufferIndex = Array.IndexOf(_audioQueueBuffers, bufferPtr);
+            if (bufferIndex < 0)
+                return;
+
+            int bytesPlayed = _bufferBytesFilled[bufferIndex];
+            if (bytesPlayed > 0)
+            {
+                ProcessPlayedSamples(bytesPlayed);
             }
 
-            if (_queuedBuffers.TryDequeue(out AppleAudioBuffer buffer))
+            PrimeBuffer(bufferPtr, bufferIndex);
+        }
+
+        private void ProcessPlayedSamples(int bytesPlayed)
+        {
+            ulong samplesPlayed = GetSampleCount(bytesPlayed);
+            ulong remaining = samplesPlayed;
+            bool needUpdate = false;
+
+            while (remaining > 0 && _queuedBuffers.TryPeek(out AppleAudioBuffer buffer))
             {
-                ulong remainingSamples = buffer.SampleCount - Interlocked.Read(ref buffer.SamplePlayed);
+                ulong needed = buffer.SampleCount - Interlocked.Read(ref buffer.SamplePlayed);
+                ulong take = Math.Min(needed, remaining);
 
-                Interlocked.Add(ref buffer.SamplePlayed, remainingSamples);
-                Interlocked.Add(ref _playedSampleCount, remainingSamples);
+                ulong played = Interlocked.Add(ref buffer.SamplePlayed, take);
+                remaining -= take;
 
-                AVFoundation.Release(buffer.NativeBuffer);
+                if (played == buffer.SampleCount)
+                {
+                    _queuedBuffers.TryDequeue(out _);
+                    needUpdate = true;
+                }
 
+                Interlocked.Add(ref _playedSampleCount, take);
+            }
+
+            if (needUpdate)
+            {
                 _updateRequiredEvent.Set();
             }
         }
 
-        private nint CreatePcmBuffer(AudioBuffer buffer, ulong sampleCount)
+        private unsafe void ApplyVolume(nint dataPtr, int byteSize)
         {
-            uint frameCount = checked((uint)sampleCount);
-            nint pcmBuffer = AVFoundation.InitPcmBuffer(AVFoundation.Alloc("AVAudioPCMBuffer"), _format, frameCount);
+            float volume = Math.Clamp(_volume * _driver.Volume, 0f, 1f);
+            if (volume >= 0.999f)
+                return;
 
-            if (pcmBuffer == nint.Zero)
+            int sampleCount = byteSize / BackendHelper.GetSampleSize(RequestedSampleFormat);
+
+            switch (RequestedSampleFormat)
             {
-                throw new InvalidOperationException("Failed to allocate AVAudioPCMBuffer.");
-            }
+                case SampleFormat.PcmInt16:
+                    short* s16 = (short*)dataPtr;
+                    for (int i = 0; i < sampleCount; i++)
+                        s16[i] = (short)(s16[i] * volume);
+                    break;
 
-            try
-            {
-                AVFoundation.SetFrameLength(pcmBuffer, frameCount);
+                case SampleFormat.PcmFloat:
+                    float* f32 = (float*)dataPtr;
+                    for (int i = 0; i < sampleCount; i++)
+                        f32[i] *= volume;
+                    break;
 
-                AVFoundation.AudioBufferList* bufferList = AVFoundation.GetMutableAudioBufferList(pcmBuffer);
-                uint actualBufferCount = bufferList == null ? 0 : bufferList->NumberBuffers;
+                case SampleFormat.PcmInt32:
+                    int* s32 = (int*)dataPtr;
+                    for (int i = 0; i < sampleCount; i++)
+                        s32[i] = (int)(s32[i] * volume);
+                    break;
 
-                if (actualBufferCount != RequestedChannelCount)
-                {
-                    throw new InvalidOperationException(
-                        $"AVAudioPCMBuffer returned an unexpected buffer count. Expected {RequestedChannelCount}, got {actualBufferCount}.");
-                }
-
-                ReadOnlySpan<float> interleavedSamples = MemoryMarshal.Cast<byte, float>(buffer.Data);
-                int channelCount = checked((int)RequestedChannelCount);
-                int frames = checked((int)frameCount);
-                int bytesPerChannel = checked(frames * sizeof(float));
-                AVFoundation.AudioBuffer* nativeBuffers = &bufferList->Buffer;
-
-                for (int channel = 0; channel < channelCount; channel++)
-                {
-                    AVFoundation.AudioBuffer* nativeBuffer = &nativeBuffers[channel];
-
-                    if (nativeBuffer->Data == nint.Zero || nativeBuffer->DataByteSize < (uint)bytesPerChannel)
-                    {
-                        throw new InvalidOperationException(
-                            $"AVAudioPCMBuffer channel {channel} is too small. Expected {bytesPerChannel} bytes, got {nativeBuffer->DataByteSize} bytes.");
-                    }
-
-                    Span<float> channelSamples = new((void*)nativeBuffer->Data, frames);
-
-                    for (int frame = 0; frame < frames; frame++)
-                    {
-                        channelSamples[frame] = interleavedSamples[(frame * channelCount) + channel];
-                    }
-
-                    nativeBuffer->DataByteSize = (uint)bytesPerChannel;
-                }
-
-                return pcmBuffer;
-            }
-            catch
-            {
-                AVFoundation.Release(pcmBuffer);
-
-                throw;
-            }
-        }
-
-        public void UpdateEffectiveVolume()
-        {
-            lock (_lock)
-            {
-                if (_playerNode != nint.Zero && !_disposed)
-                {
-                    AVFoundation.SetVolume(_playerNode, Math.Clamp(_driver.Volume * _volume, 0f, 1f));
-                }
+                case SampleFormat.PcmInt8:
+                    sbyte* s8 = (sbyte*)dataPtr;
+                    for (int i = 0; i < sampleCount; i++)
+                        s8[i] = (sbyte)(s8[i] * volume);
+                    break;
             }
         }
 
         public override void QueueBuffer(AudioBuffer buffer)
         {
-            if (_disposed)
-            {
-                return;
-            }
-
-            if (buffer.Data == null || buffer.Data.Length == 0 || buffer.Data.Length % _bytesPerFrame != 0)
-            {
-                throw new ArgumentException("Audio buffer does not contain a whole number of PCM frames.", nameof(buffer));
-            }
-
-            ulong sampleCount = (ulong)GetSampleCount(buffer.Data.Length);
-            nint pcmBuffer = CreatePcmBuffer(buffer, sampleCount);
-            AppleAudioBuffer driverBuffer = new(buffer.HostTag, sampleCount, pcmBuffer);
-
-            _queuedBuffers.Enqueue(driverBuffer);
-            AVFoundation.ScheduleBuffer(_playerNode, pcmBuffer, _completionBlock);
+            _ringBuffer.Write(buffer.Data, 0, buffer.Data.Length);
+            _queuedBuffers.Enqueue(new AppleAudioBuffer(buffer.DataPointer, GetSampleCount(buffer)));
         }
 
         public override void Start()
         {
             lock (_lock)
             {
-                if (_disposed || _started)
-                {
+                if (_started)
                     return;
-                }
 
-                AVFoundation.Play(_playerNode);
                 _started = true;
+                AudioQueueStart(_audioQueue, nint.Zero);
             }
         }
 
@@ -231,13 +231,11 @@ namespace Ryujinx.Audio.Backends.Apple
         {
             lock (_lock)
             {
-                if (_disposed || !_started)
-                {
+                if (!_started)
                     return;
-                }
 
-                AVFoundation.Pause(_playerNode);
                 _started = false;
+                AudioQueuePause(_audioQueue);
             }
         }
 
@@ -245,71 +243,37 @@ namespace Ryujinx.Audio.Backends.Apple
             => Interlocked.Read(ref _playedSampleCount);
 
         public override float GetVolume() => _volume;
-
-        public override void SetVolume(float volume)
-        {
-            _volume = volume;
-            UpdateEffectiveVolume();
-        }
+        public override void SetVolume(float volume) => _volume = volume;
 
         public override bool WasBufferFullyConsumed(AudioBuffer buffer)
         {
             if (!_queuedBuffers.TryPeek(out AppleAudioBuffer driverBuffer))
-            {
                 return true;
-            }
 
-            return driverBuffer.DriverIdentifier != buffer.HostTag;
+            return driverBuffer.DriverIdentifier != buffer.DataPointer;
         }
 
         public override void PrepareToClose() { }
-
         public override void UnregisterBuffer(AudioBuffer buffer) { }
 
-        private void ReleaseQueuedBuffers()
+        protected virtual void Dispose(bool disposing)
         {
-            while (_queuedBuffers.TryDequeue(out AppleAudioBuffer buffer))
+            if (disposing)
             {
-                AVFoundation.Release(buffer.NativeBuffer);
-            }
-        }
+                Stop();
 
-        private void Dispose(bool disposing)
-        {
-            if (!disposing || !_driver.Unregister(this))
-            {
-                return;
-            }
-
-            lock (_lock)
-            {
-                _disposed = true;
-
-                if (_playerNode != nint.Zero)
+                if (_audioQueue != nint.Zero)
                 {
-                    AVFoundation.Stop(_playerNode);
+                    AudioQueueStop(_audioQueue, true);
+                    AudioQueueDispose(_audioQueue, true);
+                    _audioQueue = nint.Zero;
                 }
 
-                ReleaseQueuedBuffers();
-
-                AVFoundation.Release(_format);
-                AVFoundation.Release(_playerNode);
-                AVFoundation.Release(_engine);
-
-                _format = nint.Zero;
-                _playerNode = nint.Zero;
-                _engine = nint.Zero;
+                if (_gcHandle.IsAllocated)
+                {
+                    _gcHandle.Free();
+                }
             }
-
-            AVFoundation.DestroyCompletionBlock(_completionBlock, _completionCallbackHandle);
-            _completionBlock = nint.Zero;
-
-            if (_gcHandle.IsAllocated)
-            {
-                _gcHandle.Free();
-            }
-
-            Logger.Debug?.Print(LogClass.Audio, "Disposed AVFoundation audio session.");
         }
 
         public override void Dispose()

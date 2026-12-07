@@ -13,14 +13,12 @@ namespace Ryujinx.HLE.HOS.Services.Hid
         {
             return obj is VibrationValue value &&
                    AmplitudeLow == value.AmplitudeLow &&
-                   FrequencyLow == value.FrequencyLow &&
-                   AmplitudeHigh == value.AmplitudeHigh &&
-                   FrequencyHigh == value.FrequencyHigh;
+                   AmplitudeHigh == value.AmplitudeHigh;
         }
 
         public readonly override int GetHashCode()
         {
-            return HashCode.Combine(AmplitudeLow, FrequencyLow, AmplitudeHigh, FrequencyHigh);
+            return HashCode.Combine(AmplitudeLow, AmplitudeHigh);
         }
 
         public static bool operator ==(VibrationValue left, VibrationValue right)

@@ -4,7 +4,7 @@ using Ryujinx.Common.Logging;
 namespace Ryujinx.HLE.HOS.Services.Hid
 {
     [Service("hidbus")]
-    partial class IHidbusServer : IpcService
+    class IHidbusServer : IpcService
     {
         public IHidbusServer(ServiceCtx context) { }
 

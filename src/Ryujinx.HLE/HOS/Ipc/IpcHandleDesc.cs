@@ -1,6 +1,8 @@
+using Microsoft.IO;
+using Ryujinx.Common;
 using Ryujinx.Common.Memory;
 using System;
-using System.Buffers.Binary;
+using System.IO;
 
 namespace Ryujinx.HLE.HOS.Ipc
 {
@@ -13,16 +15,33 @@ namespace Ryujinx.HLE.HOS.Ipc
         public int[] ToCopy { get; private set; }
         public int[] ToMove { get; private set; }
 
-        /// <summary>
-        /// Size of this descriptor when serialized, in bytes.
-        /// </summary>
-        public int SizeInBytes =>
-            sizeof(int) +
-            (HasPId ? sizeof(ulong) : 0) +
-            (ToCopy.Length + ToMove.Length) * sizeof(int);
-
-        private IpcHandleDesc()
+        public IpcHandleDesc(BinaryReader reader)
         {
+            int word = reader.ReadInt32();
+
+            HasPId = (word & 1) != 0;
+
+            PId = HasPId ? reader.ReadUInt64() : 0;
+
+            int toCopySize = (word >> 1) & 0xf;
+            int[] toCopy = toCopySize == 0 ? [] : new int[toCopySize];
+
+            for (int index = 0; index < toCopy.Length; index++)
+            {
+                toCopy[index] = reader.ReadInt32();
+            }
+
+            ToCopy = toCopy;
+
+            int toMoveSize = (word >> 5) & 0xf;
+            int[] toMove = toMoveSize == 0 ? [] : new int[toMoveSize];
+
+            for (int index = 0; index < toMove.Length; index++)
+            {
+                toMove[index] = reader.ReadInt32();
+            }
+
+            ToMove = toMove;
         }
 
         public IpcHandleDesc(int[] copy, int[] move)
@@ -48,77 +67,27 @@ namespace Ryujinx.HLE.HOS.Ipc
             return new IpcHandleDesc([], handles);
         }
 
-        /// <summary>
-        /// Parses a handle descriptor at <paramref name="offset"/>, advancing it past the descriptor.
-        /// </summary>
-        public static IpcHandleDesc Parse(ReadOnlySpan<byte> data, ref int offset)
+        public RecyclableMemoryStream GetStream()
         {
-            IpcHandleDesc desc = new();
+            RecyclableMemoryStream ms = MemoryStreamManager.Shared.GetStream();
 
-            int word = BinaryPrimitives.ReadInt32LittleEndian(data[offset..]);
-
-            offset += sizeof(int);
-
-            desc.HasPId = (word & 1) != 0;
-
-            if (desc.HasPId)
-            {
-                desc.PId = BinaryPrimitives.ReadUInt64LittleEndian(data[offset..]);
-
-                offset += sizeof(ulong);
-            }
-
-            desc.ToCopy = ReadHandles(data, ref offset, (word >> 1) & 0xf);
-            desc.ToMove = ReadHandles(data, ref offset, (word >> 5) & 0xf);
-
-            return desc;
-        }
-
-        private static int[] ReadHandles(ReadOnlySpan<byte> data, ref int offset, int count)
-        {
-            if (count == 0)
-            {
-                return [];
-            }
-
-            int[] handles = new int[count];
-
-            for (int index = 0; index < count; index++)
-            {
-                handles[index] = BinaryPrimitives.ReadInt32LittleEndian(data[offset..]);
-
-                offset += sizeof(int);
-            }
-
-            return handles;
-        }
-
-        /// <summary>
-        /// Serializes this descriptor, advancing <paramref name="writer"/> past it.
-        /// </summary>
-        public void Write(ref SpanWriter writer)
-        {
             int word = HasPId ? 1 : 0;
 
             word |= (ToCopy.Length & 0xf) << 1;
             word |= (ToMove.Length & 0xf) << 5;
 
-            writer.Write(word);
+            ms.Write(word);
 
             if (HasPId)
             {
-                writer.Write(PId);
+                ms.Write(PId);
             }
 
-            foreach (int handle in ToCopy)
-            {
-                writer.Write(handle);
-            }
+            ms.Write(ToCopy);
+            ms.Write(ToMove);
 
-            foreach (int handle in ToMove)
-            {
-                writer.Write(handle);
-            }
+            ms.Position = 0;
+            return ms;
         }
     }
 }

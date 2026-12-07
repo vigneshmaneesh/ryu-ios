@@ -62,19 +62,12 @@ namespace Ryujinx.Graphics.Vulkan
         private int _viewsCount;
         private readonly ulong _size;
 
-        private volatile bool _hasCompleteRenderPass;
-
-        public bool HasCompleteRenderPass => _hasCompleteRenderPass;
-
         private int _bindCount;
         private readonly TextureSliceInfo[] _slices;
 
-        public void MarkRenderPassComplete()
-        {
-            _hasCompleteRenderPass = true;
-        }
-
         public VkFormat VkFormat { get; }
+
+        public ImageUsageFlags UsageFlags { get; }
 
         public unsafe TextureStorage(
             VulkanRenderer gd,
@@ -102,7 +95,8 @@ namespace Ryujinx.Graphics.Vulkan
 
             SampleCountFlags sampleCountFlags = ConvertToSampleCountFlags(gd.Capabilities.SupportedSampleCounts, (uint)info.Samples);
 
-            ImageUsageFlags usage = GetImageUsage(info.Format, gd.Capabilities, isMsImageStorageSupported, true);
+            ImageUsageFlags usage = GetImageUsage(info.Format, gd.Capabilities, isMsImageStorageSupported);
+            UsageFlags = usage;
 
             ImageCreateFlags flags = ImageCreateFlags.CreateMutableFormatBit | ImageCreateFlags.CreateExtendedUsageBit;
 
@@ -168,7 +162,7 @@ namespace Ryujinx.Graphics.Vulkan
 
                 _imageAuto = new Auto<DisposableImage>(new DisposableImage(_gd.Api, device, _image));
 
-                InitialTransition(ImageLayout.Preinitialized, ImageLayout.General);
+                InitialTransition(ImageLayout.Undefined, ImageLayout.General);
             }
 
             _slices = new TextureSliceInfo[levels * _depthOrLayers];
@@ -316,7 +310,7 @@ namespace Ryujinx.Graphics.Vulkan
             }
         }
 
-        public static ImageUsageFlags GetImageUsage(Format format, in HardwareCapabilities capabilities, bool isMsImageStorageSupported, bool extendedUsage)
+        public static ImageUsageFlags GetImageUsage(Format format, in HardwareCapabilities capabilities, bool isMsImageStorageSupported)
         {
             ImageUsageFlags usage = DefaultUsageFlags;
 
@@ -329,7 +323,7 @@ namespace Ryujinx.Graphics.Vulkan
                 usage |= ImageUsageFlags.ColorAttachmentBit;
             }
 
-            if ((format.IsImageCompatible || extendedUsage) && isMsImageStorageSupported)
+            if (format.IsImageCompatible && isMsImageStorageSupported)
             {
                 usage |= ImageUsageFlags.StorageBit;
             }
@@ -606,13 +600,7 @@ namespace Ryujinx.Graphics.Vulkan
 
         public void Dispose()
         {
-            if (Disposed)
-            {
-                return;
-            }
-
             Disposed = true;
-            _gd.UnregisterPresentationStorage(this);
 
             if (_aliasedStorages != null)
             {

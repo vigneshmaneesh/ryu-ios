@@ -2,7 +2,7 @@ using Ryujinx.Common.Logging;
 
 namespace Ryujinx.HLE.HOS.Services.Vi.RootService.ApplicationDisplayService
 {
-    partial class IManagerDisplayService : IpcService
+    class IManagerDisplayService : IpcService
     {
         private readonly IApplicationDisplayService _applicationDisplayService;
 

@@ -201,8 +201,6 @@ namespace Ryujinx.Cpu.Jit.HostTracked
 
         private readonly ReaderWriterLockSlim _treeLock;
 
-        private PrivateMapping _lastPrivateMapping;
-
         private readonly ulong _hostPageSize;
 
         private ulong? _firstPagePa;
@@ -399,7 +397,7 @@ namespace Ryujinx.Cpu.Jit.HostTracked
 
             try
             {
-                PrivateMapping map = FindPrivateMappingLocked(va);
+                PrivateMapping map = _privateTree.GetNode(va);
 
                 if (map != null && map.PrivateAllocation.IsValid)
                 {
@@ -420,8 +418,6 @@ namespace Ryujinx.Cpu.Jit.HostTracked
 
             try
             {
-                Volatile.Write(ref _lastPrivateMapping, null);
-
                 Mapping map = _mappingTree.GetNode(va);
 
                 Update(map, va, pa, size, type);
@@ -639,26 +635,13 @@ namespace Ryujinx.Cpu.Jit.HostTracked
             }
         }
 
-        private PrivateMapping FindPrivateMappingLocked(ulong va)
-        {
-            PrivateMapping map = Volatile.Read(ref _lastPrivateMapping);
-
-            if (map == null || va < map.Address || va >= map.EndAddress)
-            {
-                map = _privateTree.GetNode(va);
-                Volatile.Write(ref _lastPrivateMapping, map);
-            }
-
-            return map;
-        }
-
         public PrivateRange GetFirstPrivateAllocation(ulong va, ulong size, out ulong nextVa)
         {
             _treeLock.EnterReadLock();
 
             try
             {
-                PrivateMapping map = FindPrivateMappingLocked(va);
+                PrivateMapping map = _privateTree.GetNode(va);
 
                 nextVa = map.EndAddress;
 
@@ -688,7 +671,7 @@ namespace Ryujinx.Cpu.Jit.HostTracked
 
             try
             {
-                for (PrivateMapping map = FindPrivateMappingLocked(va); map != null && map.Address < endVa; map = map.Successor)
+                for (PrivateMapping map = _privateTree.GetNode(va); map != null && map.Address < endVa; map = map.Successor)
                 {
                     if (map.PrivateAllocation.IsValid)
                     {

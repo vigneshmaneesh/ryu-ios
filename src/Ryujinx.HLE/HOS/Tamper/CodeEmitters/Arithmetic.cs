@@ -1,5 +1,7 @@
 using Ryujinx.HLE.Exceptions;
 using Ryujinx.HLE.HOS.Tamper.Operations;
+using System;
+using System.Collections.Generic;
 
 namespace Ryujinx.HLE.HOS.Tamper.CodeEmitters
 {
@@ -69,37 +71,53 @@ namespace Ryujinx.HLE.HOS.Tamper.CodeEmitters
                     throw new TamperCompilationException($"Invalid right-hand side switch {rightHandSideIsImmediate} in Atmosphere cheat");
             }
 
+            void Emit(Type operationType, IOperand rhs = null)
+            {
+                List<IOperand> operandList =
+                [
+                    destinationRegister,
+                    leftHandSideRegister
+                ];
+
+                if (rhs != null)
+                {
+                    operandList.Add(rhs);
+                }
+
+                InstructionHelper.Emit(operationType, operationWidth, context, operandList.ToArray());
+            }
+
             switch (operation)
             {
                 case Add:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Add, operationWidth, context, destinationRegister, leftHandSideRegister, rightHandSideOperand);
+                    Emit(typeof(OpAdd<>), rightHandSideOperand);
                     break;
                 case Sub:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Sub, operationWidth, context, destinationRegister, leftHandSideRegister, rightHandSideOperand);
+                    Emit(typeof(OpSub<>), rightHandSideOperand);
                     break;
                 case Mul:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Mul, operationWidth, context, destinationRegister, leftHandSideRegister, rightHandSideOperand);
+                    Emit(typeof(OpMul<>), rightHandSideOperand);
                     break;
                 case Lsh:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Lsh, operationWidth, context, destinationRegister, leftHandSideRegister, rightHandSideOperand);
+                    Emit(typeof(OpLsh<>), rightHandSideOperand);
                     break;
                 case Rsh:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Rsh, operationWidth, context, destinationRegister, leftHandSideRegister, rightHandSideOperand);
+                    Emit(typeof(OpRsh<>), rightHandSideOperand);
                     break;
                 case And:
-                    InstructionHelper.Emit(InstructionHelper.Operation.And, operationWidth, context, destinationRegister, leftHandSideRegister, rightHandSideOperand);
+                    Emit(typeof(OpAnd<>), rightHandSideOperand);
                     break;
                 case Or:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Or, operationWidth, context, destinationRegister, leftHandSideRegister, rightHandSideOperand);
+                    Emit(typeof(OpOr<>), rightHandSideOperand);
                     break;
                 case Not:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Not, operationWidth, context, destinationRegister, leftHandSideRegister);
+                    Emit(typeof(OpNot<>));
                     break;
                 case Xor:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Xor, operationWidth, context, destinationRegister, leftHandSideRegister, rightHandSideOperand);
+                    Emit(typeof(OpXor<>), rightHandSideOperand);
                     break;
                 case Mov:
-                    InstructionHelper.Emit(InstructionHelper.Operation.Mov, operationWidth, context, destinationRegister, leftHandSideRegister);
+                    Emit(typeof(OpMov<>));
                     break;
                 default:
                     throw new TamperCompilationException($"Invalid arithmetic operation {operation} in Atmosphere cheat");

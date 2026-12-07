@@ -8,14 +8,12 @@ namespace Ryujinx.Graphics.Vulkan
     class MemoryAllocator : IDisposable
     {
         private const ulong MaxDeviceMemoryUsageEstimate = 16UL * 1024 * 1024 * 1024;
-        private const int MinimumPoolBlockSize = 4 * 1024 * 1024;
-        private const bool EnableSuballocationPooling = false;
 
         private readonly Vk _api;
         private readonly VulkanPhysicalDevice _physicalDevice;
         private readonly Device _device;
         private readonly List<MemoryAllocatorBlockList> _blockLists;
-        private readonly int _poolBlockSize;
+        private readonly int _blockAlignment;
         private readonly ReaderWriterLockSlim _lock;
 
         public MemoryAllocator(Vk api, VulkanPhysicalDevice physicalDevice, Device device)
@@ -24,14 +22,7 @@ namespace Ryujinx.Graphics.Vulkan
             _physicalDevice = physicalDevice;
             _device = device;
             _blockLists = [];
-            int allocationLimitBlockSize = (int)Math.Min(
-                int.MaxValue,
-                MaxDeviceMemoryUsageEstimate / _physicalDevice.PhysicalDeviceProperties.Limits.MaxMemoryAllocationCount);
-            
-            
-            _poolBlockSize = EnableSuballocationPooling
-                ? Math.Max(MinimumPoolBlockSize, allocationLimitBlockSize)
-                : allocationLimitBlockSize;
+            _blockAlignment = (int)Math.Min(int.MaxValue, MaxDeviceMemoryUsageEstimate / _physicalDevice.PhysicalDeviceProperties.Limits.MaxMemoryAllocationCount);
             _lock = new(LockRecursionPolicy.NoRecursion);
         }
 
@@ -74,16 +65,7 @@ namespace Ryujinx.Graphics.Vulkan
 
             try
             {
-                for (int i = 0; i < _blockLists.Count; i++)
-                {
-                    MemoryAllocatorBlockList bl = _blockLists[i];
-                    if (bl.MemoryTypeIndex == memoryTypeIndex && bl.ForBuffer == isBuffer)
-                    {
-                        return bl.Allocate(size, alignment, map);
-                    }
-                }
-
-                MemoryAllocatorBlockList newBl = new(_api, _device, memoryTypeIndex, _poolBlockSize, isBuffer);
+                MemoryAllocatorBlockList newBl = new(_api, _device, memoryTypeIndex, _blockAlignment, isBuffer);
                 _blockLists.Add(newBl);
 
                 return newBl.Allocate(size, alignment, map);

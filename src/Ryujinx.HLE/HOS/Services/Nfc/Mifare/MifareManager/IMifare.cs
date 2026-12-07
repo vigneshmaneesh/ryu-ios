@@ -14,7 +14,7 @@ using System.Threading.Tasks;
 
 namespace Ryujinx.HLE.HOS.Services.Nfc.Mifare.MifareManager
 {
-    partial class IMifare : IpcService
+    class IMifare : IpcService
     {
         private State _state;
 

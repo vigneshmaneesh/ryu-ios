@@ -6,7 +6,7 @@ using System;
 
 namespace Ryujinx.HLE.HOS.Services.SurfaceFlinger
 {
-    abstract partial class IHOSBinderDriver : IpcService
+    abstract class IHOSBinderDriver : IpcService
     {
         public IHOSBinderDriver() { }
 

@@ -3,7 +3,7 @@ using Ryujinx.HLE.HOS.Services.Nfc.Mifare.MifareManager;
 namespace Ryujinx.HLE.HOS.Services.Nfc.Mifare
 {
     [Service("nfc:mf:u")]
-    partial class IUserManager : IpcService
+    class IUserManager : IpcService
     {
         public IUserManager(ServiceCtx context) { }
 

@@ -47,12 +47,12 @@ namespace Ryujinx.Audio.Backends.SDL3
 
         private void EnsureAudioStreamSetup(AudioBuffer buffer)
         {
-            bool needAudioSetup = _outputStream == null && !_hasSetupError;
+            uint bufferSampleCount = (uint)GetSampleCount(buffer);
+            bool needAudioSetup = (_outputStream == null && !_hasSetupError) ||
+                (bufferSampleCount >= Constants.TargetSampleCount && bufferSampleCount < _sampleCount);
 
             if (needAudioSetup)
             {
-                uint bufferSampleCount = (uint)GetSampleCount(buffer);
-
                 _sampleCount = Math.Max(Constants.TargetSampleCount, bufferSampleCount);
 
                 SDL_AudioStream* newOutputStream = SDL3HardwareDeviceDriver.OpenStream(RequestedSampleFormat, RequestedSampleRate, RequestedChannelCount, _sampleCount, _callbackDelegate);
@@ -81,65 +81,70 @@ namespace Ryujinx.Audio.Backends.SDL3
 
         private unsafe void Update(nint userdata, SDL_AudioStream* streamDevice, int additionalAmount, int totalAmmount)
         {
-            if (additionalAmount <= 0)
-            {
-                return;
-            }
-
             using SpanOwner<byte> stream = SpanOwner<byte>.Rent(additionalAmount);
             Span<byte> streamSpan = stream.Span;
 
-            streamSpan.Clear();
 
             int maxFrameCount = (int)GetSampleCount(additionalAmount);
             int bufferedFrames = _ringBuffer.Length / _bytesPerFrame;
 
             int frameCount = Math.Min(bufferedFrames, maxFrameCount);
-            int byteCount = frameCount * _bytesPerFrame;
 
-            if (frameCount > 0)
+            if (frameCount == 0)
             {
-                using SpanOwner<byte> samplesOwner = SpanOwner<byte>.Rent(byteCount);
-                Span<byte> samples = samplesOwner.Span;
+                // SDL3 left the responsibility to the user to clear the buffer.
+                streamSpan.Clear();
 
-                _ringBuffer.Read(samples, 0, byteCount);
+                return;
+            }
 
-                fixed (byte* pStreamDst = streamSpan)
+            using SpanOwner<byte> samplesOwner = SpanOwner<byte>.Rent(frameCount * _bytesPerFrame);
+
+            Span<byte> samples = samplesOwner.Span;
+
+            _ringBuffer.Read(samples, 0, samples.Length);
+
+            // Zero the dest buffer
+            streamSpan.Clear();
+
+            fixed (byte* pStreamDst = streamSpan) {
                 fixed (byte* pStreamSrc = samples)
                 {
+
                     // Apply volume to written data
-                    SDL_MixAudio(pStreamDst, pStreamSrc, _nativeSampleFormat, (uint)byteCount, _driver.Volume * _volume);
-                }
-
-                ulong availaibleSampleCount = GetSampleCount(byteCount);
-                bool needUpdate = false;
-
-                while (availaibleSampleCount > 0 && _queuedBuffers.TryPeek(out SDL3AudioBuffer driverBuffer))
-                {
-                    ulong sampleStillNeeded = driverBuffer.SampleCount - Interlocked.Read(ref driverBuffer.SamplePlayed);
-                    ulong playedAudioBufferSampleCount = Math.Min(sampleStillNeeded, availaibleSampleCount);
-
-                    ulong currentSamplePlayed = Interlocked.Add(ref driverBuffer.SamplePlayed, playedAudioBufferSampleCount);
-                    availaibleSampleCount -= playedAudioBufferSampleCount;
-
-                    if (currentSamplePlayed == driverBuffer.SampleCount)
-                    {
-                        _queuedBuffers.TryDequeue(out _);
-                        needUpdate = true;
-                    }
-
-                    Interlocked.Add(ref _playedSampleCount, playedAudioBufferSampleCount);
-                }
-
-                if (needUpdate)
-                {
-                    _updateRequiredEvent.Set();
+                    SDL_MixAudio(pStreamDst, pStreamSrc, _nativeSampleFormat, (uint)samples.Length, _driver.Volume * _volume);
+                    SDL_PutAudioStreamData(streamDevice, (nint)pStreamDst, additionalAmount);
                 }
             }
-            
-            fixed (byte* pStreamDst = streamSpan)
+
+            ulong sampleCount = GetSampleCount(samples.Length);
+
+            ulong availaibleSampleCount = sampleCount;
+
+            bool needUpdate = false;
+
+            while (availaibleSampleCount > 0 && _queuedBuffers.TryPeek(out SDL3AudioBuffer driverBuffer))
             {
-                SDL_PutAudioStreamData(streamDevice, (nint)pStreamDst, additionalAmount);
+                ulong sampleStillNeeded = driverBuffer.SampleCount - Interlocked.Read(ref driverBuffer.SamplePlayed);
+                ulong playedAudioBufferSampleCount = Math.Min(sampleStillNeeded, availaibleSampleCount);
+
+                ulong currentSamplePlayed = Interlocked.Add(ref driverBuffer.SamplePlayed, playedAudioBufferSampleCount);
+                availaibleSampleCount -= playedAudioBufferSampleCount;
+
+                if (currentSamplePlayed == driverBuffer.SampleCount)
+                {
+                    _queuedBuffers.TryDequeue(out _);
+
+                    needUpdate = true;
+                }
+
+                Interlocked.Add(ref _playedSampleCount, playedAudioBufferSampleCount);
+            }
+
+            // Notify the output if needed.
+            if (needUpdate)
+            {
+                _updateRequiredEvent.Set();
             }
         }
 
@@ -161,7 +166,7 @@ namespace Ryujinx.Audio.Backends.SDL3
 
             if (_outputStream != null)
             {
-                SDL3AudioBuffer driverBuffer = new(buffer.HostTag, GetSampleCount(buffer));
+                SDL3AudioBuffer driverBuffer = new(buffer.DataPointer, GetSampleCount(buffer));
 
                 _ringBuffer.Write(buffer.Data, 0, buffer.Data.Length);
 
@@ -215,7 +220,7 @@ namespace Ryujinx.Audio.Backends.SDL3
                 return true;
             }
 
-            return driverBuffer.DriverIdentifier != buffer.HostTag;
+            return driverBuffer.DriverIdentifier != buffer.DataPointer;
         }
 
         private void Dispose(bool disposing)

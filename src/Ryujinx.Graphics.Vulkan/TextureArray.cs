@@ -54,23 +54,22 @@ namespace Ryujinx.Graphics.Vulkan
 
         public void SetSamplers(int index, ISampler[] samplers)
         {
+            // Buffer textures use VkBufferView descriptors and do not have samplers.
+            if (_isBuffer)
+            {
+                return;
+            }
+
             for (int i = 0; i < samplers.Length; i++)
             {
-                try 
-                {
-                    ISampler sampler = samplers[i];
+                ISampler sampler = samplers[i];
 
-                    if (sampler is SamplerHolder samplerHolder)
-                    {
-                        _textureRefs[index + i].Sampler = samplerHolder.GetSampler();
-                    }
-                    else
-                    {
-                        _textureRefs[index + i].Sampler = default;
-                    }
-                } 
-                catch
-                 {
+                if (sampler is SamplerHolder samplerHolder)
+                {
+                    _textureRefs[index + i].Sampler = samplerHolder.GetSampler();
+                }
+                else
+                {
                     _textureRefs[index + i].Sampler = default;
                 }
             }
@@ -116,6 +115,13 @@ namespace Ryujinx.Graphics.Vulkan
 
         public void QueueWriteToReadBarriers(CommandBufferScoped cbs, PipelineStageFlags stageFlags)
         {
+            // Texture-buffer arrays contain buffer views rather than image TextureStorage refs.
+            // Buffer synchronization is handled when BufferManager binds their storage.
+            if (_isBuffer)
+            {
+                return;
+            }
+
             HashSet<TextureStorage> storages = _storages;
 
             if (storages == null)

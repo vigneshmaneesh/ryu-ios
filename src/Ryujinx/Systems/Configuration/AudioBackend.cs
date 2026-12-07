@@ -9,8 +9,7 @@ namespace Ryujinx.Ava.Systems.Configuration
         OpenAl,
         SoundIo,
         SDL3,
-        AVFoundation,
-        AudioToolbox = AVFoundation,
+        AudioToolbox,
         SDL2 = SDL3
     }
 }

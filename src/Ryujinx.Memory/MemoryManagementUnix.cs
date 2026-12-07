@@ -8,7 +8,6 @@ namespace Ryujinx.Memory
 {
     [SupportedOSPlatform("linux")]
     [SupportedOSPlatform("macos")]
-    [SupportedOSPlatform("ios")]
     static class MemoryManagementUnix
     {
         private static readonly ConcurrentDictionary<nint, ulong> _allocations = new();
@@ -51,19 +50,12 @@ namespace Ryujinx.Memory
                 }
             }
 
-
             nint ptr = Mmap(nint.Zero, size, prot, flags, -1, 0);
 
             if (ptr == MAP_FAILED)
             {
                 throw new SystemException(Marshal.GetLastPInvokeErrorMessage());
             }
-
-            if (OperatingSystem.IsIOS() && forJit)
-            {
-                MachJitWorkaround.ReallocateAreaWithOwnership(ptr, (int)size);
-            }
-
 
             if (!_allocations.TryAdd(ptr, size))
             {
@@ -97,7 +89,7 @@ namespace Ryujinx.Memory
                 throw new SystemException(Marshal.GetLastPInvokeErrorMessage());
             }
 
-            if (!DiscardPages(address, size))
+            if (madvise(address, size, MADV_REMOVE) != 0)
             {
                 throw new SystemException(Marshal.GetLastPInvokeErrorMessage());
             }
@@ -106,73 +98,6 @@ namespace Ryujinx.Memory
             {
                 throw new SystemException(Marshal.GetLastPInvokeErrorMessage());
             }
-        }
-
-        /// <summary>
-        /// Same as <see cref="Decommit"/>, but reports failure instead of throwing.
-        /// </summary>
-        public static bool TryDecommit(nint address, ulong size)
-        {
-            if (mprotect(address, size, MmapProts.PROT_READ | MmapProts.PROT_WRITE) != 0)
-            {
-                return false;
-            }
-
-            if (!DiscardPages(address, size))
-            {
-                // Leave the range committed rather than half-decommitted.
-                return false;
-            }
-
-            return mprotect(address, size, MmapProts.PROT_NONE) == 0;
-        }
-
-        /// <summary>
-        /// Releases the physical pages backing a range while leaving the mapping committed and its
-        /// protection untouched, unlike <see cref="Decommit"/>. Use this where the range must stay usable
-        /// </summary>
-        public static bool TryDiscardPages(nint address, ulong size)
-        {
-            return DiscardPages(address, size);
-        }
-
-        /// <summary>
-        /// Counterpart to <see cref="TryDiscardPages"/>, announcing that a previously discarded
-        /// range is about to be used again so the kernel stops counting it as reclaimable.
-        /// </summary>
-        public static bool TryReuseDiscardedPages(nint address, ulong size)
-        {
-            if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
-            {
-                return madvise(address, size, MADV_FREE_REUSE_DARWIN) == 0;
-            }
-
-            // Nothing to undo on Linux: MADV_DONTNEED and MADV_REMOVE take effect immediately.
-            return true;
-        }
-
-        /// <summary>
-        /// Releases the physical pages backing a range, leaving the mapping itself in place.
-        /// Subsequent accesses fault in fresh zero pages.
-        /// </summary>
-        private static bool DiscardPages(nint address, ulong size)
-        {
-            if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
-            {
-                if (madvise(address, size, MADV_FREE_REUSABLE_DARWIN) == 0)
-                {
-                    return true;
-                }
-
-                return madvise(address, size, MADV_DONTNEED) == 0;
-            }
-
-            if (madvise(address, size, MADV_REMOVE) == 0)
-            {
-                return true;
-            }
-
-            return madvise(address, size, MADV_DONTNEED) == 0;
         }
 
         public static bool Reprotect(nint address, ulong size, MemoryPermission permission)
@@ -209,21 +134,11 @@ namespace Ryujinx.Memory
             return munmap(address, size) == 0;
         }
 
-        private static ConcurrentDictionary<IntPtr, ulong> _sharedMemorySizes = new ConcurrentDictionary<nint, ulong>();
-
-
         public unsafe static nint CreateSharedMemory(ulong size, bool reserve)
         {
             int fd;
 
-            if (OperatingSystem.IsIOS()) {
-                IntPtr baseAddress = MachJitWorkaround.AllocateSharedMemory(size, reserve);
-
-                _sharedMemorySizes.TryAdd(baseAddress, size);
-
-                return baseAddress;
-            } 
-            else if (OperatingSystem.IsMacOS())
+            if (OperatingSystem.IsMacOS())
             {
                 byte[] memName = "Ryujinx-XXXXXX"u8.ToArray();
 
@@ -270,52 +185,22 @@ namespace Ryujinx.Memory
 
         public static void DestroySharedMemory(nint handle)
         {
-           if (OperatingSystem.IsIOS())
-            {
-                if (_sharedMemorySizes.TryRemove(handle, out ulong size))
-                {
-                    MachJitWorkaround.DestroySharedMemory(handle, size);
-                }
-            }
-            else
-            {
-                close(handle.ToInt32());
-            }
+            close(handle.ToInt32());
         }
 
         public static nint MapSharedMemory(nint handle, ulong size)
         {
-            if (OperatingSystem.IsIOS())
-            {
-                // The base of the shared memory is already mapped - it's the handle.
-                // Views are remapped from it.
-
-                return handle;
-            }
-            else
-            {
-                return Mmap(nint.Zero, size, MmapProts.PROT_READ | MmapProts.PROT_WRITE, MmapFlags.MAP_SHARED, handle.ToInt32(), 0);
-            }
+            return Mmap(nint.Zero, size, MmapProts.PROT_READ | MmapProts.PROT_WRITE, MmapFlags.MAP_SHARED, handle.ToInt32(), 0);
         }
 
         public static void UnmapSharedMemory(nint address, ulong size)
         {
-            if (!OperatingSystem.IsIOS())
-            {
-                munmap(address, size);
-            }
+            munmap(address, size);
         }
 
         public static void MapView(nint sharedMemory, ulong srcOffset, nint location, ulong size)
         {
-            if (OperatingSystem.IsIOS())
-            {
-                MachJitWorkaround.MapView(sharedMemory, srcOffset, location, size);
-            }
-            else
-            {
-                Mmap(location, size, MmapProts.PROT_READ | MmapProts.PROT_WRITE, MmapFlags.MAP_FIXED | MmapFlags.MAP_SHARED, sharedMemory.ToInt32(), (long)srcOffset);
-            }
+            Mmap(location, size, MmapProts.PROT_READ | MmapProts.PROT_WRITE, MmapFlags.MAP_FIXED | MmapFlags.MAP_SHARED, sharedMemory.ToInt32(), (long)srcOffset);
         }
 
         public static void UnmapView(nint location, ulong size)

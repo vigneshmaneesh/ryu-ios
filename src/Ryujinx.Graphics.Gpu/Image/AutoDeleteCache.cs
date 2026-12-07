@@ -1,6 +1,4 @@
 using Ryujinx.Common.Logging;
-using Ryujinx.Graphics.GAL;
-using Ryujinx.Memory;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -48,21 +46,14 @@ namespace Ryujinx.Graphics.Gpu.Image
     /// </summary>
     class AutoDeleteCache : IEnumerable<Texture>
     {
+        private const int MinCountForDeletion = 32;
         private const int MaxCapacity = 2048;
-        private const ulong MiB = 1024 * 1024;
         private const ulong GiB = 1024 * 1024 * 1024;
-        private ulong MaxTextureSizeCapacity = 4UL * GiB;
+        private ulong MaxTextureSizeCapacity = 2 * GiB;
         private const ulong MinTextureSizeCapacity = 512 * 1024 * 1024;
         private const ulong DefaultTextureSizeCapacity = 1 * GiB;
-        private const ulong MinUnifiedTextureSizeCapacity = 256 * MiB;
-        private const ulong MaxUnifiedTextureSizeCapacity = 768 * MiB;
-        private const ulong TextureSizeCapacity6GiB = 4 * GiB;
-        private const ulong TextureSizeCapacity8GiB = 6 * GiB;
-        private const ulong TextureSizeCapacity12GiB = 12 * GiB;
 
         private const float MemoryScaleFactor = 0.50f;
-        private const int UnifiedMemoryDivisor = 16;
-        private const int ConstrainedMemoryDivisor = 8;
         private ulong _maxCacheMemoryUsage = DefaultTextureSizeCapacity;
 
         private readonly LinkedList<Texture> _textures;
@@ -79,62 +70,28 @@ namespace Ryujinx.Graphics.Gpu.Image
         /// <remarks>
         /// If the backend GPU has 0 memory capacity, the cache size defaults to `DefaultTextureSizeCapacity`.
         /// 
-        /// Reads the current Device total CPU Memory, to determine the maximum amount of Vram available. Capped to 50% of Current GPU Memory.
+        /// Reads the current Device total CPU Memory, to determine the maximum amount of VRAM available. Capped to 50% of Current GPU Memory.
         /// </remarks>
         /// <param name="context">The GPU context that the cache belongs to</param>
-        /// <param name="cpuMemorySize">The amount of physical CPU Memory Avaiable on the device.</param>
+        /// <param name="cpuMemorySize">The amount of physical CPU Memory available on the device.</param>
         public void Initialize(GpuContext context, ulong cpuMemorySize)
         {
-            bool isAppleUnifiedMemory = (OperatingSystem.IsIOS() || OperatingSystem.IsMacOS()) &&
-                                        context.Capabilities.MemoryType == SystemMemoryType.UnifiedMemory;
-
-            if (isAppleUnifiedMemory)
-            {
-                ulong? hostShare = GraphicsConfig.EnableHostMemoryBudgetTracking
-                    ? HostMemoryBudget.GetShare(
-                        ConstrainedMemoryDivisor,
-                        MinUnifiedTextureSizeCapacity,
-                        MaxUnifiedTextureSizeCapacity)
-                    : null;
-
-                _maxCacheMemoryUsage = hostShare ?? Math.Clamp(
-                    cpuMemorySize / UnifiedMemoryDivisor,
-                    MinUnifiedTextureSizeCapacity,
-                    MaxUnifiedTextureSizeCapacity);
-
-                string basis = hostShare.HasValue
-                    ? $"{HostMemoryBudget.TotalBytes / MiB} MiB process budget"
-                    : "guest memory size";
-
-                Logger.Info?.Print(LogClass.Gpu, $"AutoDelete cache memory limit: {_maxCacheMemoryUsage / MiB} MiB (Apple unified memory, from {basis})");
-                return;
-            }
-
             ulong cpuMemorySizeGiB = cpuMemorySize / GiB;
+            ulong MaximumGpuMemoryGiB = context.Capabilities.MaximumGpuMemory / GiB;
+            ulong TextureSizeCapacity = cpuMemorySize - (2 * GiB);
 
-            if (cpuMemorySizeGiB < 6 || context.Capabilities.MaximumGpuMemory == 0)
-            {
-                _maxCacheMemoryUsage = DefaultTextureSizeCapacity;
-                return;
-            }
-            else if (cpuMemorySizeGiB == 6)
-            {
-                MaxTextureSizeCapacity = TextureSizeCapacity6GiB;
-            }
-            else if (cpuMemorySizeGiB == 8)
-            {
-                MaxTextureSizeCapacity = TextureSizeCapacity8GiB;
-            }
-            else
-            {
-                MaxTextureSizeCapacity = TextureSizeCapacity12GiB;
-            }
+            MaxTextureSizeCapacity =
+                context.Capabilities.MaximumGpuMemory == 0 || cpuMemorySizeGiB < 6 && MaximumGpuMemoryGiB < 6
+                    ? DefaultTextureSizeCapacity
+                    : cpuMemorySizeGiB < 12
+                        ? TextureSizeCapacity
+                        : cpuMemorySize;
 
             ulong cacheMemory = (ulong)(context.Capabilities.MaximumGpuMemory * MemoryScaleFactor);
 
             _maxCacheMemoryUsage = Math.Clamp(cacheMemory, MinTextureSizeCapacity, MaxTextureSizeCapacity);
 
-            Logger.Info?.Print(LogClass.Gpu, $"AutoDelete cache memory limit: {_maxCacheMemoryUsage / MiB} MiB");
+            Logger.Info?.Print(LogClass.Gpu, $"AutoDelete Cache Allocated VRAM : {_maxCacheMemoryUsage / GiB} GiB");
         }
 
         /// <summary>
@@ -160,13 +117,16 @@ namespace Ryujinx.Graphics.Gpu.Image
         /// <param name="texture">The texture to be added to the cache</param>
         public void Add(Texture texture)
         {
-            texture.CacheSize = texture.GetEstimatedHostSize();
-            _totalSize += texture.CacheSize;
+            _totalSize += texture.Size;
 
             texture.IncrementReferenceCount();
             texture.CacheNode = _textures.AddLast(texture);
 
-            EnforceCapacity();
+            if (_textures.Count > MaxCapacity ||
+                (_totalSize > _maxCacheMemoryUsage && _textures.Count >= MinCountForDeletion))
+            {
+                RemoveLeastUsedTexture();
+            }
         }
 
         /// <summary>
@@ -182,17 +142,16 @@ namespace Ryujinx.Graphics.Gpu.Image
         {
             if (texture.CacheNode != null)
             {
-                ulong oldSize = texture.CacheSize;
-                texture.CacheSize = texture.GetEstimatedHostSize();
-                _totalSize = _totalSize - oldSize + texture.CacheSize;
-
                 if (texture.CacheNode != _textures.Last)
                 {
                     _textures.Remove(texture.CacheNode);
                     _textures.AddLast(texture.CacheNode);
                 }
 
-                EnforceCapacity();
+                if (_totalSize > _maxCacheMemoryUsage && _textures.Count >= MinCountForDeletion)
+                {
+                    RemoveLeastUsedTexture();
+                }
             }
             else
             {
@@ -207,8 +166,7 @@ namespace Ryujinx.Graphics.Gpu.Image
         {
             Texture oldestTexture = _textures.First.Value;
 
-            _totalSize -= oldestTexture.CacheSize;
-            oldestTexture.CacheSize = 0;
+            _totalSize -= oldestTexture.Size;
 
             if (!oldestTexture.CheckModified(false))
             {
@@ -224,58 +182,6 @@ namespace Ryujinx.Graphics.Gpu.Image
 
             oldestTexture.DecrementReferenceCount();
             oldestTexture.CacheNode = null;
-        }
-
-        /// <summary>
-        /// Removes old textures until both the entry-count and memory limits are satisfied.
-        /// </summary>
-        private void EnforceCapacity()
-        {
-            while (_textures.Count > MaxCapacity ||
-                   (_totalSize > _maxCacheMemoryUsage && _textures.Count > 0))
-            {
-                RemoveLeastUsedTexture();
-            }
-        }
-
-        private const ulong TrimFloorDivisor = 8;
-
-        /// <summary>
-        /// Evicts textures in response to host memory pressure, in proportion to what the cache is
-        /// actually holding. The limit itself is left alone, so the cache refills as it is used again.
-        /// </summary>
-        /// <param name="level">How much the host wants back</param>
-        /// <returns>Number of bytes evicted</returns>
-        public ulong Trim(MemoryPressureLevel level)
-        {
-            if (!GraphicsConfig.EnableHostMemoryBudgetTracking)
-            {
-                return 0;
-            }
-            
-            
-            ulong target = level switch
-            {
-                MemoryPressureLevel.Critical => _totalSize / 2,
-                MemoryPressureLevel.Warning => _totalSize - (_totalSize / 4),
-                _ => _maxCacheMemoryUsage,
-            };
-
-            target = Math.Max(target, _maxCacheMemoryUsage / TrimFloorDivisor);
-
-            if (target >= _totalSize)
-            {
-                return 0;
-            }
-
-            ulong before = _totalSize;
-
-            while (_totalSize > target && _textures.Count > 0)
-            {
-                RemoveLeastUsedTexture();
-            }
-
-            return before - _totalSize;
         }
 
         /// <summary>
@@ -299,8 +205,7 @@ namespace Ryujinx.Graphics.Gpu.Image
 
             _textures.Remove(texture.CacheNode);
 
-            _totalSize -= texture.CacheSize;
-            texture.CacheSize = 0;
+            _totalSize -= texture.Size;
 
             texture.CacheNode = null;
 

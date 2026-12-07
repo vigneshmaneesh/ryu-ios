@@ -1,5 +1,3 @@
-using System;
-
 namespace Ryujinx.Graphics.Gpu
 {
     /// <summary>
@@ -60,11 +58,6 @@ namespace Ryujinx.Graphics.Gpu
         public static bool EnableShaderCache { get; set; }
 
         /// <summary>
-        /// Enables or disables asynchronous shader pipeline compilation on supported backends.
-        /// </summary>
-        public static bool EnableAsyncShaderCompilation { get; set; } = true;
-
-        /// <summary>
         /// Enables or disables shader SPIR-V compilation.
         /// </summary>
         public static bool EnableSpirvCompilationOnVulkan { get; set; } = true;
@@ -78,10 +71,5 @@ namespace Ryujinx.Graphics.Gpu
         /// Enables or disables color space passthrough, if available.
         /// </summary>
         public static bool EnableColorSpacePassthrough { get; set; } = false;
-
-        /// <summary>
-        /// Enables or disables host memory budget awareness for the GPU resource caches.
-        /// </summary>
-        public static bool EnableHostMemoryBudgetTracking { get; set; } = true;
     }
 }

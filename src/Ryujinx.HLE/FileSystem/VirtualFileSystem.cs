@@ -36,7 +36,7 @@ namespace Ryujinx.HLE.FileSystem
         public SdmmcApi SdCard { get; private set; }
         public ModLoader ModLoader { get; private set; }
 
-        private readonly ConcurrentDictionary<ulong, LibHac.Fs.IStorage> _romFsByPid;
+        private readonly ConcurrentDictionary<ulong, Stream> _romFsByPid;
 
         private static bool _isInitialized = false;
 
@@ -56,38 +56,34 @@ namespace Ryujinx.HLE.FileSystem
         {
             ReloadKeySet();
             ModLoader = new ModLoader(); // Should only be created once
-            _romFsByPid = new ConcurrentDictionary<ulong, LibHac.Fs.IStorage>();
+            _romFsByPid = new ConcurrentDictionary<ulong, Stream>();
         }
 
         public void LoadRomFs(ulong pid, string fileName)
         {
-            SetRomFs(pid, new LocalStorage(fileName, FileAccess.Read));
-        }
+            FileStream romfsStream = new(fileName, FileMode.Open, FileAccess.Read);
 
-        /// <summary>
-        /// Sets the RomFS storage for a process. Ownership of <paramref name="romFsStorage"/> is taken.
-        /// </summary>
-        public void SetRomFs(ulong pid, LibHac.Fs.IStorage romFsStorage)
-        {
-            _romFsByPid.AddOrUpdate(pid, romFsStorage, (_, oldStorage) =>
+            _romFsByPid.AddOrUpdate(pid, romfsStream, (pid, oldStream) =>
             {
-                oldStorage.Dispose();
+                oldStream.Close();
 
-                return romFsStorage;
+                return romfsStream;
             });
         }
 
-        /// <summary>
-        /// Returns a non-owning view of a process' RomFS storage, safe for the caller to dispose
-        /// without affecting the shared storage or other sessions.
-        /// </summary>
-        public LibHac.Fs.IStorage GetRomFsStorage(ulong pid)
+        public void SetRomFs(ulong pid, Stream romfsStream)
         {
-            LibHac.Fs.IStorage storage = _romFsByPid[pid];
+            _romFsByPid.AddOrUpdate(pid, romfsStream, (pid, oldStream) =>
+            {
+                oldStream.Close();
 
-            storage.GetSize(out long size).ThrowIfFailure();
+                return romfsStream;
+            });
+        }
 
-            return new SubStorage(storage, 0, size);
+        public Stream GetRomFs(ulong pid)
+        {
+            return _romFsByPid[pid];
         }
 
         public static string GetFullPath(string basePath, string fileName)
@@ -669,9 +665,9 @@ namespace Ryujinx.HLE.FileSystem
         {
             if (disposing)
             {
-                foreach (LibHac.Fs.IStorage storage in _romFsByPid.Values)
+                foreach (Stream stream in _romFsByPid.Values)
                 {
-                    storage.Dispose();
+                    stream.Close();
                 }
 
                 _romFsByPid.Clear();

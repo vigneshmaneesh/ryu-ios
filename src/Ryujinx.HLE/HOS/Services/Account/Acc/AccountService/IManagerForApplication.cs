@@ -1,6 +1,6 @@
 namespace Ryujinx.HLE.HOS.Services.Account.Acc.AccountService
 {
-    partial class IManagerForApplication : IpcService
+    class IManagerForApplication : IpcService
     {
         private readonly ManagerServer _managerServer;
 

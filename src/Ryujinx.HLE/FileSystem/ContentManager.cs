@@ -425,10 +425,7 @@ namespace Ryujinx.HLE.FileSystem
 
         private LocationEntry GetLocation(ulong titleId, NcaContentType contentType, StorageId storageId)
         {
-            if (!_locationEntries.TryGetValue(storageId, out LinkedList<LocationEntry> locationList))
-            {
-                return default;
-            }
+            LinkedList<LocationEntry> locationList = _locationEntries[storageId];
 
             return locationList.ToList().FirstOrDefault(x => x.TitleId == titleId && x.ContentType == contentType);
         }

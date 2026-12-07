@@ -9,7 +9,7 @@ using System;
 
 namespace Ryujinx.HLE.HOS.Services.Am.AppletAE.AllSystemAppletProxiesService.LibraryAppletCreator
 {
-    partial class ILibraryAppletAccessor : DisposableIpcService
+    class ILibraryAppletAccessor : DisposableIpcService
     {
         private readonly KernelContext _kernelContext;
 

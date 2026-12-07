@@ -185,6 +185,16 @@ namespace Ryujinx.Graphics.Gpu.Image
 
             if (texture == null)
             {
+                // A pool index may point at an uninitialized guest heap slot. Validate the
+                // descriptor address before decoding format, dimensions, or layout fields.
+                ulong address = descriptor.UnpackAddress();
+
+                if (address == 0 || !_channel.MemoryManager.IsMapped(address))
+                {
+                    _invalidMap.Set(id);
+                    return ref descriptor;
+                }
+
                 if (_invalidMap.IsSet(id))
                 {
                     return ref descriptor;
@@ -539,34 +549,19 @@ namespace Ryujinx.Graphics.Gpu.Image
         {
             int depthOrLayers = descriptor.UnpackDepth();
             int levels = descriptor.UnpackLevels();
-            int stride = descriptor.UnpackStride();
 
-            TextureDescriptorType descriptorType =
-                descriptor.UnpackTextureDescriptorType();
-
-            bool isLinear = descriptorType == TextureDescriptorType.Linear;
-
-            TextureTarget textureTarget = descriptor.UnpackTextureTarget();
-
-            // Only 2D textures and 2D texture arrays may be multisampled.
-            // Linear textures must remain single-sampled for Metal compatibility.
-            bool canBeMultisample =
-                !isLinear &&
-                (textureTarget == TextureTarget.Texture2D ||
-                textureTarget == TextureTarget.Texture2DArray);
-
-            TextureMsaaMode msaaMode = canBeMultisample
-                ? descriptor.UnpackTextureMsaaMode()
-                : TextureMsaaMode.Ms1x1;
+            TextureMsaaMode msaaMode = descriptor.UnpackTextureMsaaMode();
 
             int samplesInX = msaaMode.SamplesInX();
             int samplesInY = msaaMode.SamplesInY();
 
-            bool isMultisample =
-                canBeMultisample &&
-                (samplesInX != 1 || samplesInY != 1);
+            int stride = descriptor.UnpackStride();
 
-            Target target = textureTarget.Convert(isMultisample);
+            TextureDescriptorType descriptorType = descriptor.UnpackTextureDescriptorType();
+
+            bool isLinear = descriptorType == TextureDescriptorType.Linear;
+
+            Target target = descriptor.UnpackTextureTarget().Convert((samplesInX | samplesInY) != 1);
 
             int width = target == Target.TextureBuffer ? descriptor.UnpackBufferTextureWidth() : descriptor.UnpackWidth();
             int height = descriptor.UnpackHeight();

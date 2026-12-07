@@ -10,7 +10,7 @@ namespace Ryujinx.HLE.HOS.Services.Spl
     [Service("spl:manu")]
     [Service("spl:mig")]
     [Service("spl:ssl")]
-    partial class IGeneralInterface : IpcService
+    class IGeneralInterface : IpcService
     {
         public IGeneralInterface(ServiceCtx context) { }
 
