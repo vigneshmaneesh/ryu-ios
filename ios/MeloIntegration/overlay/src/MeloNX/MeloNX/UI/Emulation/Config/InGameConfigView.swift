@@ -14,6 +14,7 @@ struct InGameConfigView: View {
     @EnvironmentObject var ryujinxController: RyujinxController
     @ObservedObject var controllerManager: ControllerManager = .shared
     @ObservedObject private var nativeSettings = NativeSettingsManager.shared
+    @ObservedObject private var liveRender = LiveRenderSettings.shared
     @State var rotationlock: Bool = false
     @State var showingKeyboardConfig: Bool = false
     @State var showControllerSettings: Bool = false
@@ -70,6 +71,11 @@ struct InGameConfigView: View {
             Label("Performance Overlay", systemImage: "gauge.with.dots.needle.50percent")
         }
 
+        if liveRender.isActive {
+            resolutionMenu
+                .disabled(!canSwitchDockedMode)
+        }
+
         Button {
             _ = request_screenshot()
         } label: {
@@ -119,6 +125,47 @@ struct InGameConfigView: View {
          
     }
     
+    /// Changes apply to the running game within a frame. Save keeps them for
+    /// the next launch.
+    private var resolutionMenu: some View {
+        Menu {
+            Picker(selection: Binding(
+                get: { liveRender.selectedChoiceId },
+                set: { _ = liveRender.select(choiceId: $0) }
+            )) {
+                ForEach(liveRender.choices) { choice in
+                    Text(liveRender.label(for: choice, docked: ryujinxController.isSessionDocked))
+                        .tag(choice.id)
+                }
+            } label: {
+                Label("Render Resolution", systemImage: "square.resize")
+            }
+            .pickerStyle(.menu)
+
+            Picker(selection: Binding(
+                get: { liveRender.filter },
+                set: { _ = liveRender.select(filter: $0) }
+            )) {
+                ForEach(ScalingFilter.allCases) { filter in
+                    Text(filter.displayName).tag(filter)
+                }
+            } label: {
+                Label("Upscaler", systemImage: "wand.and.stars")
+            }
+            .pickerStyle(.menu)
+
+            Button {
+                liveRender.save(to: ryujinxController)
+            } label: {
+                Label(liveRender.saveTarget(ryujinxController) == .game
+                      ? "Save to This Game's Settings" : "Save to Global Settings",
+                      systemImage: "square.and.arrow.down")
+            }
+        } label: {
+            Label("Resolution & Upscaler", systemImage: "aspectratio")
+        }
+    }
+
     @ViewBuilder
     private var controllerSelection: some View {
         List {

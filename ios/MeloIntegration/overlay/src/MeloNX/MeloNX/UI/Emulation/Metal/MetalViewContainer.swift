@@ -14,7 +14,9 @@ struct MetalViewContainer: View {
     @State var isPortrait: Bool = false
 
     @ObservedObject var ryujinxController: RyujinxController
-    @ObservedObject var statisticsHandler: StatisticsHandler
+    // Not observed: the overlay observes its own statistics, so frame
+    // samples don't re-evaluate the game view.
+    let statisticsHandler: StatisticsHandler
     @ObservedObject var nativeSettingsManager: NativeSettingsManager
     
     @State var showingPerformanceOverlay: Bool = false
@@ -50,7 +52,7 @@ struct MetalViewContainer: View {
                             .if(nativeSettingsManager.overlayBelowScreen(true).bool && !airplay) { view in
                                 view
                                     .overlay(alignment: overlayAlignment) {
-                                        PerformanceOverlayView(statisticsHandler: statisticsHandler)
+                                        PerformanceOverlayView(statistics: statisticsHandler.performance)
                                             .onAppear {
                                                 showingPerformanceOverlay = true
                                             }
@@ -78,7 +80,7 @@ struct MetalViewContainer: View {
         }
         .overlay(alignment: overlayAlignment) {
             if nativeSettingsManager.performacehud(false).bool && !showingPerformanceOverlay && !airplay {
-                PerformanceOverlayView(statisticsHandler: statisticsHandler)
+                PerformanceOverlayView(statistics: statisticsHandler.performance)
                     .padding(10)
             }
         }

@@ -101,6 +101,8 @@ def prepare(offline=False):
     apply_metal_fx_presentation()
     apply_controller_motion_source(swift)
     apply_switch_vsync_frame_limit(swift)
+    apply_runtime_overhead(swift)
+    apply_live_render_settings(swift)
     # The host menu is revealed only by a narrow top-edge strip above gameplay.
     # Replace the old hide switch, including existing saved values.
     for settings_view in ('UI/Main/Settings/SettingsView.swift', 'UI/Main/Settings/PerGameSettings.swift'):
@@ -260,6 +262,8 @@ def prepare(offline=False):
                       upscale_presets='MetalFX and FSR quality presets set launch render scale and upscale to the display; Manual retains saved values',
                       controller_motion='per-controller device gyro with game-screen axes, orientation override, live tilt, recenter, sensitivity, dead zone and steering inversion',
                       switch_vsync_frame_limit='optional 60 FPS compositor pacing while retaining Switch swap intervals; overlay counts composed frames when enabled',
+                      runtime_overhead='4 ms unsignalled input poll; cached input routing; 4 Hz HUD statistics observed only by the overlay; reused AVAudioPCMBuffers; released overlay/AirPlay/callback observers',
+                      live_render_settings='in-game render scale and upscaler applied between guest frames; optional save to the game or global settings',
                       mip_chain_downscale='sub-native rendering keeps mipmapped texture storage and its views at native size',
                       guest_ram='stock MeloNX allocation flags; startup rollback and error details',
                       ram_donor='stock MeloNXRamDonor.appex, com.stossy11.MeloNX.RamDonor',
@@ -390,14 +394,23 @@ def apply_upscale_presets(swift):
 
     var effectiveRenderScale: Float {
         usesUpscalePreset ? upscalePreset.renderScale : resScale
+    }
+
+    // Shared by game launch and the in-game resolution menu.
+    var effectiveScalingFilter: ScalingFilter {
+        usesUpscalePreset && upscalePreset == .native ? .bilinear : scalingFilter
+    }
+
+    // 4.0 selects the display viewport directly in the native MetalFX path.
+    var effectiveMetalFxUpscaleFactor: Float {
+        usesUpscalePreset && scalingFilter == .metalFx ? 4.0 : metalFxUpscaleFactor
     }''')
     edit(options, 'n.pointee.ResScale                = resScale',
          'n.pointee.ResScale                = effectiveRenderScale')
     edit(options, 'n.pointee.ScalingFilter           = scalingFilter',
-         'n.pointee.ScalingFilter           = usesUpscalePreset && upscalePreset == .native ? .bilinear : scalingFilter')
+         'n.pointee.ScalingFilter           = effectiveScalingFilter')
     edit(options, 'n.pointee.MetalFxUpscaleFactor    = metalFxUpscaleFactor',
-         '''// 4.0 selects the display viewport directly in the native MetalFX path.
-        n.pointee.MetalFxUpscaleFactor    = usesUpscalePreset && scalingFilter == .metalFx ? 4.0 : metalFxUpscaleFactor''')
+         'n.pointee.MetalFxUpscaleFactor    = effectiveMetalFxUpscaleFactor')
 
     codec = swift + 'Core/Models/Options/Options+Codable.swift'
     edit(codec, 'case antiAliasing, scalingFilter, scalingFilterLevel, metalFxUpscaleFactor',
@@ -864,6 +877,220 @@ def apply_switch_vsync_frame_limit(swift):
         }''')
 
 
+def apply_runtime_overhead(swift):
+    """Cut per-frame and per-input work on the host side. No guest timing changes."""
+    window = 'src/Ryujinx.Library/Window/WindowBase.cs'
+    edit(window, '        private const int TargetFps = 60;',
+         '''        private const int TargetFps = 60;
+        // Controller buttons, sticks and motion wake the input loop at once
+        // through _inputUpdatedEvent. The timeout only paces polling of
+        // unsignalled touch and mouse state (250 Hz instead of 1000 Hz).
+        private const int InputPollTimeoutMs = 4;
+        // The engine recalculates FPS every 750 ms; the overlay needs ~4 Hz.
+        private const int StatisticsIntervalFrames = 15;''')
+    edit(window, '        private int _captureRequested;',
+         '        private int _captureRequested;\n        private int _statisticsFrames;')
+    edit(window, '                _inputUpdatedEvent.WaitOne(1);',
+         '                _inputUpdatedEvent.WaitOne(InputPollTimeoutMs);')
+    # The old desktop title-bar string was built every frame and never used.
+    path = DEST / window
+    source = path.read_text(encoding='utf-8-sig')
+    source, count = re.subn(
+        r'( +if \(_ticks >= _ticksPerFrame\)\n +\{\n)'
+        r' +string dockedMode = .*?\n +float scale = GraphicsConfig\.ResScale;\n'
+        r' +if \(scale != 1\)\n +\{\n +dockedMode \+= .*?\n +\}\n[ \n]*'
+        r' +SendStatistics\(\);\n',
+        lambda m: m[1] + '''                        if (++_statisticsFrames >= StatisticsIntervalFrames)
+                        {
+                            _statisticsFrames = 0;
+                            SendStatistics();
+                        }
+''', source)
+    if count != 1:
+        raise RuntimeError('Patch context changed: ' + window + ': statistics interval')
+    path.write_text(source, encoding='utf-8', newline='\n')
+
+    # Input routing was rebuilt (new objects) for each player on every poll.
+    npad = 'src/Ryujinx.Input/HLE/NpadManager.cs'
+    edit(npad, '        private List<PlayerInputAssignment> _playerInputAssignments;',
+         '''        private List<PlayerInputAssignment> _playerInputAssignments;
+
+        // Update() runs at the input polling rate. Reuse each player's routing
+        // until the configuration, assignments or keyboard device changes.
+        private readonly Dictionary<InputConfig, (string KeyboardId, PlayerInputAssignment Assignment)> _assignmentCache =
+            new(ReferenceEqualityComparer.Instance);''')
+    edit(npad, '                _playerInputAssignments = playerInputAssignments?.ToList() ?? [];',
+         '                _playerInputAssignments = playerInputAssignments?.ToList() ?? [];\n                _assignmentCache.Clear();')
+    edit(npad, '''        private PlayerInputAssignment GetPlayerInputAssignment(InputConfig inputConfig)
+        {''', '''        private PlayerInputAssignment GetPlayerInputAssignment(InputConfig inputConfig)
+        {
+            string keyboardId = null;
+
+            if (inputConfig.EnableDynamicGamepadSwap)
+            {
+                ReadOnlySpan<string> keyboardIds = _keyboardDriver.GamepadsIds;
+                keyboardId = keyboardIds.IsEmpty ? null : keyboardIds[0];
+            }
+
+            if (_assignmentCache.TryGetValue(inputConfig, out var cached) && cached.KeyboardId == keyboardId)
+            {
+                return cached.Assignment;
+            }
+
+            PlayerInputAssignment assignment = CreatePlayerInputAssignment(inputConfig);
+            _assignmentCache[inputConfig] = (keyboardId, assignment);
+
+            return assignment;
+        }
+
+        private PlayerInputAssignment CreatePlayerInputAssignment(InputConfig inputConfig)
+        {''')
+
+    # Refill consumed AVAudioPCMBuffers instead of allocating one per packet.
+    audio = 'src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs'
+    edit(audio, '        private readonly ConcurrentQueue<AppleAudioBuffer> _queuedBuffers;',
+         '''        private readonly ConcurrentQueue<AppleAudioBuffer> _queuedBuffers;
+        private const int MaxPooledBuffers = 8;
+        private readonly ConcurrentQueue<(nint Buffer, uint Capacity)> _bufferPool = new();
+        private int _pooledBufferCount;''')
+    edit(audio, '''                AVFoundation.Release(buffer.NativeBuffer);
+
+                _updateRequiredEvent.Set();''',
+         '''                ReturnPcmBuffer(buffer.NativeBuffer, buffer.SampleCount);
+
+                _updateRequiredEvent.Set();''')
+    edit(audio, '''            nint pcmBuffer = AVFoundation.InitPcmBuffer(AVFoundation.Alloc("AVAudioPCMBuffer"), _format, frameCount);''',
+         '''            nint pcmBuffer = RentPcmBuffer(frameCount);''')
+    edit(audio, '''        public void UpdateEffectiveVolume()''',
+         '''        private nint RentPcmBuffer(uint frameCount)
+        {
+            while (_bufferPool.TryDequeue(out (nint Buffer, uint Capacity) pooled))
+            {
+                Interlocked.Decrement(ref _pooledBufferCount);
+
+                if (pooled.Capacity == frameCount)
+                {
+                    return pooled.Buffer;
+                }
+
+                AVFoundation.Release(pooled.Buffer);
+            }
+
+            return AVFoundation.InitPcmBuffer(AVFoundation.Alloc("AVAudioPCMBuffer"), _format, frameCount);
+        }
+
+        private void ReturnPcmBuffer(nint pcmBuffer, ulong sampleCount)
+        {
+            // The player node calls the completion handler once it has consumed
+            // the buffer's data, so the buffer can be refilled for a later packet.
+            if (!Volatile.Read(ref _disposed) && sampleCount <= uint.MaxValue)
+            {
+                if (Interlocked.Increment(ref _pooledBufferCount) <= MaxPooledBuffers)
+                {
+                    _bufferPool.Enqueue((pcmBuffer, (uint)sampleCount));
+
+                    if (Volatile.Read(ref _disposed))
+                    {
+                        ReleasePooledBuffers();
+                    }
+
+                    return;
+                }
+
+                Interlocked.Decrement(ref _pooledBufferCount);
+            }
+
+            AVFoundation.Release(pcmBuffer);
+        }
+
+        private void ReleasePooledBuffers()
+        {
+            while (_bufferPool.TryDequeue(out (nint Buffer, uint Capacity) pooled))
+            {
+                Interlocked.Decrement(ref _pooledBufferCount);
+                AVFoundation.Release(pooled.Buffer);
+            }
+        }
+
+        public void UpdateEffectiveVolume()''')
+    edit(audio, '''                ReleaseQueuedBuffers();
+
+                AVFoundation.Release(_format);''',
+         '''                ReleaseQueuedBuffers();
+                ReleasePooledBuffers();
+
+                AVFoundation.Release(_format);''')
+
+
+def apply_live_render_settings(swift):
+    """In-game render scale and upscaler changes, applied between guest frames."""
+    window = 'src/Ryujinx.Library/Window/WindowBase.cs'
+    edit(window, '        private int _statisticsFrames;',
+         '''        private int _statisticsFrames;
+        private RenderSettingsRequest _pendingRenderSettings;
+
+        private sealed record RenderSettingsRequest(float RenderScale, ScalingFilter Filter, float MetalFxUpscaleFactor);
+
+        public bool RequestRenderSettings(float renderScale, int scalingFilter, float metalFxUpscaleFactor)
+        {
+            if (!_isActive || !float.IsFinite(renderScale) || !float.IsFinite(metalFxUpscaleFactor) ||
+                scalingFilter < (int)ScalingFilter.Bilinear || scalingFilter > (int)ScalingFilter.MetalFx)
+            {
+                return false;
+            }
+
+            Interlocked.Exchange(ref _pendingRenderSettings, new RenderSettingsRequest(
+                Math.Clamp(renderScale, 0.25f, 4f), (ScalingFilter)scalingFilter, metalFxUpscaleFactor));
+
+            return true;
+        }
+
+        private void ApplyPendingRenderSettings()
+        {
+            RenderSettingsRequest request = Interlocked.Exchange(ref _pendingRenderSettings, null);
+
+            if (request == null)
+            {
+                return;
+            }
+
+            // Render targets are resized lazily as they are next bound, the same
+            // way the desktop resolution hotkeys work. Mipmapped textures keep
+            // their native size below 1x (see the mip-chain downscale guard).
+            GraphicsConfig.ResScale = request.RenderScale;
+            ScalingFilter = request.Filter;
+            MetalFxUpscaleFactor = request.MetalFxUpscaleFactor;
+            SetScalingFilter();
+
+            Logger.Info?.Print(LogClass.Gpu,
+                $"Live render settings: {request.RenderScale:0.###}x, {request.Filter}, MetalFX output {request.MetalFxUpscaleFactor:0.#}.");
+        }''')
+    # Apply on the GPU thread between guest frames, never mid-frame.
+    edit(window, '''                    _pauseEvent.WaitOne();
+
+                    _ticks += _chrono.ElapsedTicks;''',
+         '''                    _pauseEvent.WaitOne();
+
+                    ApplyPendingRenderSettings();
+
+                    _ticks += _chrono.ElapsedTicks;''')
+    library = 'src/Ryujinx.Library/Library.cs'
+    edit(library, '        [UnmanagedCallersOnly(EntryPoint = "request_docked_mode")]',
+         '''        [UnmanagedCallersOnly(EntryPoint = "request_render_settings")]
+        public static byte RequestRenderSettings(float renderScale, int scalingFilter, float metalFxUpscaleFactor)
+        {
+            return Volatile.Read(ref _window)?.RequestRenderSettings(renderScale, scalingFilter, metalFxUpscaleFactor) == true
+                ? (byte)1 : (byte)0;
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "request_docked_mode")]''')
+    edit(swift + 'Core/MeloNX-Bridging-Header.h', 'uint8_t request_screenshot(void);',
+         'uint8_t request_screenshot(void);\nuint8_t request_render_settings(float render_scale, int32_t scaling_filter, float metalfx_upscale_factor);')
+    # Remember what the session launched with, so the in-game menu starts there.
+    edit(swift + 'Core/RyujinxController.swift', '        isSessionDocked = !settings.disableDockedMode',
+         '        isSessionDocked = !settings.disableDockedMode\n        LiveRenderSettings.shared.begin(settings, titleId: game.titleId)')
+
+
 def apply_fsr_presentation_orientation():
     edit('src/Ryujinx.Graphics.Vulkan/Window.cs',
          '                    new Extents2D(dstX0, dstY0, dstX1, dstY1)\n                    );',
@@ -923,45 +1150,8 @@ def apply_upscaler_telemetry(swift):
                 _ => "Bilinear",
             });
             GL.Disable(EnableCap.FramebufferSrgb);''')
-    edit(swift + 'Common/StatisticsHandler.swift',
-         '    @Published var fifo: Double = 0',
-         '    @Published var fifo: Double = 0\n    @Published var upscaler = "Waiting for renderer"')
-    edit(swift + 'Common/StatisticsHandler.swift', '    func registerPush() {',
-         '''    func registerPush() {
-        CallbackManager.register(name: "upscaler_status") { data in
-            guard let ptr = data.ptr, data.len > 0, data.len < 512 else { return }
-            let message = String(decoding: Data(bytes: ptr, count: Int(data.len)), as: UTF8.self)
-            Task { @MainActor in
-                self.upscaler = message.hasPrefix("MetalFX")
-                    ? message + " · OS " + UIDevice.current.systemVersion : message
-            }
-        }''')
-    hud = swift + 'UI/Emulation/PerformanceDisplay/PerformanceOverlay.swift'
-    edit(hud, '''            HStack(spacing: 8) {
-                overlayText
-            }''',
-         '''            VStack(alignment: .trailing, spacing: 4) {
-                HStack(spacing: 8) { overlayText }
-                upscalerLabel
-            }''')
-    edit(hud, '''            VStack(alignment: .trailing, spacing: 8) {
-                overlayText
-            }''',
-         '''            VStack(alignment: .trailing, spacing: 8) {
-                overlayText
-                upscalerLabel
-            }''')
-    edit(hud, '    var body: some View {',
-         '''    private var upscalerLabel: some View {
-        Text("Upscaler: " + statisticsHandler.upscaler)
-            .font(.caption2)
-            .foregroundStyle(.white)
-            .lineLimit(2)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("emulation.upscaler")
-    }
-
-    var body: some View {''')
+    # The Swift receiver and HUD row are in the overlay's StatisticsHandler.swift
+    # and PerformanceOverlay.swift; see apply_runtime_overhead.
 
 
 def apply_metal_fx_presentation():

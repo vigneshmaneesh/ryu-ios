@@ -74,5 +74,6 @@ Console.WriteLine("PASS stock MeloNX 4 GiB guest RAM: edge/middle page access, s
 
 TextureScaleChecks.Run();
 FrameLimitChecks.Run();
+InputRoutingChecks.Run();
 
 sealed class TestStartupFailure : Exception { }

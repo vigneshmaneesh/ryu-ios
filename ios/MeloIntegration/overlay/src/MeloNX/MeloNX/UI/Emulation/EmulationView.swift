@@ -51,10 +51,13 @@ struct EmulationView: View {
                 .onAppear {
                     statisticsHandler.registerPush()
                     isConnected = Air.shared.connected
-                    Air.shared.connectionCallbacks.append { self.isConnected = $0 }
+                    // This view is the only AirPlay subscriber. Replace rather
+                    // than append, so earlier sessions' callbacks are released.
+                    Air.shared.connectionCallbacks = [{ self.isConnected = $0 }]
                     Air.play(AnyView(emulationView(true)))
                 }
                 .onDisappear {
+                    Air.shared.connectionCallbacks.removeAll()
                     hideMenuTask?.cancel()
                     hideMenuTask = nil
                     isMenuVisible = false
