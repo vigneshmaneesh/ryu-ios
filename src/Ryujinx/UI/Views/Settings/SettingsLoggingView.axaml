@@ -70,6 +70,10 @@
                                 ToolTip.Tip="{ext:Locale FileAccessLogTooltip}">
                         <TextBlock Text="{ext:Locale SettingsTabLoggingEnableFsAccessLogs}" />
                         </CheckBox>
+                        <CheckBox IsChecked="{Binding EnableNetLog}"
+                                  ToolTip.Tip="{ext:Locale NetLogTooltip}">
+                            <TextBlock Text="{ext:Locale SettingsTabLoggingEnableNetLogs}" />
+                        </CheckBox>
                         <CheckBox IsChecked="{Binding EnableDebug}"
                                   ToolTip.Tip="{ext:Locale DebugLogTooltip}">
                             <TextBlock Text="{ext:Locale SettingsTabLoggingEnableDebugLogs}" />
@@ -83,7 +87,7 @@
                                     ToolTip.Tip="{ext:Locale FSAccessLogModeTooltip}"
                                     Text="{ext:Locale SettingsTabLoggingFsGlobalAccessLogMode}"
                                     Width="285" />
-                            <ui:NumberBox
+                            <ui:FANumberBox
                                 Maximum="3"
                                 Minimum="0"
                                 Width="150"
