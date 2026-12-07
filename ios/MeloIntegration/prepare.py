@@ -1,9 +1,11 @@
 """Reproducible MeloNX + Ryubing integration. Never runs supplied build scripts."""
 import argparse
+import base64
 import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -18,6 +20,16 @@ GIT = ROOT / 'ios/build/melonx-merge.git'
 MELO = '13700519f3abc4e6d7ed8a065b118b2cc59bcd67'
 RYU = 'a61a42681119bf15fe8f3297677ae48bda83e70f'
 BASE = '69c22a744e14b2dcc5e2e1ee6f85d305a56a9403'
+# Source trees of the three commits above. CI reads them from this repository's
+# upstream-pins branch, so builds never depend on the upstream hosts being reachable.
+MELO_TREE = '82a29e6f593f6244869481e9a489b8d5154175fe'
+RYU_TREE = 'c63795966e68d2c790dbe05f5d61235648bfa5b7'
+BASE_TREE = '17040761c16b5d7bf0d3e55d9334b139f2e1390d'
+PINS_REF = 'refs/pins/upstream'
+PINS_URL = (os.environ.get('GITHUB_SERVER_URL', 'https://github.com') + '/'
+            + os.environ.get('GITHUB_REPOSITORY', 'vigneshmaneesh/ryu-ios') + '.git')
+LIBHAC_PACKAGE = HERE / 'LocalPackages/ryujinx.libhac.0.21.0-alpha.133.nupkg'
+LIBHAC_SHA512 = 'Yvuwdo+us8XvmxxNBXcrDelXXyzY6ceiaX/I72VM+RVL9ng0A994usncH3ERkIxhR+qnmI3S9OCORXoCqCgSzQ=='
 
 def git(*args, check=True):
     return subprocess.run(['git', '--git-dir=' + str(GIT), *args], check=check, capture_output=True)
@@ -29,20 +41,45 @@ def edit(path, old, new):
         raise RuntimeError('Patch context changed: ' + path + ': ' + old[:80])
     target.write_text(text.replace(old, new), encoding='utf-8', newline='\n')
 
+def tree_of(rev):
+    result = git('rev-parse', '--verify', '--quiet', rev + '^{tree}', check=False)
+    return result.stdout.decode().strip() if result.returncode == 0 else None
+
+def pinned_snapshot():
+    """The repository's upstream-pins branch: tip^1 has MeloNX's tree, tip^2 Ryubing's,
+    and their merge base the common ancestor's. Trees are verified by hash."""
+    melo, ryu = PINS_REF + '^1', PINS_REF + '^2'
+    if tree_of(melo) != MELO_TREE or tree_of(ryu) != RYU_TREE:
+        return None
+    base = git('merge-base', melo, ryu, check=False)
+    if base.returncode != 0 or tree_of(base.stdout.decode().strip()) != BASE_TREE:
+        return None
+    return melo, ryu
+
+def pinned_sources(offline):
+    # 1. Real upstream commits, e.g. a local cache built from the original repositories.
+    ancestry = git('merge-base', MELO, RYU, check=False)
+    if ancestry.returncode == 0 and ancestry.stdout.decode().strip() == BASE:
+        return MELO, RYU
+    # 2. The project's own snapshot of the same trees, fetched only from this GitHub repository.
+    snapshot = pinned_snapshot()
+    if snapshot is None and not offline:
+        git('fetch', '--no-tags', PINS_URL, '+refs/heads/upstream-pins:' + PINS_REF)
+        snapshot = pinned_snapshot()
+    if snapshot is None:
+        raise RuntimeError('Pinned MeloNX/Ryubing sources are unavailable or do not match the expected trees')
+    return snapshot
+
+def verify_libhac_package():
+    digest = hashlib.sha512(LIBHAC_PACKAGE.read_bytes()).digest()
+    if base64.b64encode(digest).decode() != LIBHAC_SHA512:
+        raise RuntimeError('Unexpected Ryujinx.LibHac package hash')
+
 def prepare(offline=False):
     if not GIT.exists():
         subprocess.run(['git', 'init', '--bare', str(GIT)], check=True)
-    # Use the cached history when it already contains both pins and their expected merge base.
-    ancestry = git('merge-base', MELO, RYU, check=False)
-    if not offline and (ancestry.returncode != 0 or ancestry.stdout.decode().strip() != BASE):
-        git('fetch', '--depth=256', 'https://starforgejo.dev/projects/MeloNX.git', MELO)
-        git('fetch', '--depth=256', 'https://git.ryujinx.app/projects/Ryubing.git', RYU)
-        ancestry = git('merge-base', MELO, RYU)
-    ancestry.check_returncode()
-    actual = ancestry.stdout.decode().strip()
-    if actual != BASE:
-        raise RuntimeError('Unexpected merge ancestry: ' + actual)
-    merge = git('merge-tree', '--write-tree', '--messages', MELO, RYU, check=False)
+    melo, ryu = pinned_sources(offline)
+    merge = git('merge-tree', '--write-tree', '--messages', melo, ryu, check=False)
     if merge.returncode not in (0, 1):
         raise RuntimeError(merge.stderr.decode())
     tree = merge.stdout.decode().splitlines()[0]
@@ -179,8 +216,11 @@ def prepare(offline=False):
          'using Key = Ryujinx.Common.Configuration.Hid.PhysicalKey;')
     edit('src/Ryujinx.Library/Window/WindowBase.cs',
          'Thread renderLoopThread = new(Render)', 'Thread renderLoopThread = new(Render, 8 * 1024 * 1024)')
+    # Ryujinx.LibHac (the only package not on nuget.org) comes from the checked-in,
+    # hash-verified copy instead of the community feed.
+    verify_libhac_package()
     edit('nuget.config', 'https://starforgejo.dev/api/packages/Ryulynx/nuget/index.json',
-         'https://git.ryujinx.app/api/packages/projects/nuget/index.json')
+         '../../MeloIntegration/LocalPackages')
     # Old MoltenVK dependency was renamed upstream. Native copy is selected explicitly.
     edit('src/Ryujinx.Library/Ryujinx.Library.csproj',
          'Ryujinx.Graphics.Vulkan.Dependencies.MoltenVK', 'Ryujinx.Graphics.Vulkan.MoltenVK')

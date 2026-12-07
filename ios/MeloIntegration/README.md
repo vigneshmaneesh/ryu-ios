@@ -18,11 +18,22 @@ ratio at launch and uses the chosen filter to upscale to the display. For
 example, Performance (2.0x) renders a 720p game at approximately 360p.
 Native Res renders at 1.0x and uses standard display scaling. Manual restores
 the saved Resolution Scale and MetalFX Output Scale. Older settings load in
-Manual. Relaunch the game to apply a preset.
+Manual. While a game runs, the in-game menu's **Resolution & Upscaler** entry
+changes render resolution and upscaler immediately and can save the choice
+to the game's or the global settings.
 
 The native MeloNX frontend and iOS platform changes are merged with the latest
 official Ryubing commit verified on 2026-11-08. Both inputs are immutable pins
 in `prepare.py`; the original supplied checkout remains untouched.
+
+Builds do not download from the upstream hosts. This repository's
+`upstream-pins` branch holds the three source trees that the merge needs
+(first parent MeloNX, second parent Ryubing, and their common ancestor), and
+`prepare.py` checks each tree hash before merging. A local cache with the
+original commits is used instead when present. `LocalPackages/` holds the
+`Ryujinx.LibHac` package, which is not on nuget.org; its SHA-512 is checked.
+To move a pin, rebuild `upstream-pins` from the new commits' trees and
+update the hashes in `prepare.py`.
 
 The common ancestor makes updates ordinary three-way merges. Updating a pin
 requires reviewing changed conflicts and APIs, rebuilding and checking the
