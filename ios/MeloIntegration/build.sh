@@ -14,6 +14,7 @@ python3 ios/MeloIntegration/Fsr/compile.py
 
 dotnet publish "$source_root/src/Ryujinx.Library/Ryujinx.Library.csproj" \
   -c Release -r ios-arm64 -p:NativeLib=Shared -p:NuGetAudit=false \
+  -p:RestoreConfigFile="$root/ios/MeloIntegration/nuget.config" \
   -p:SupportedOSPlatformVersion=27.0 -p:GeneratePackageOnBuild=false \
   -p:IlcOptimizationPreference=Speed -m:1 -nodeReuse:false \
   -p:BuildInParallel=false -p:UseSharedCompilation=false \

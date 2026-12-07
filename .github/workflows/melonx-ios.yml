@@ -48,7 +48,7 @@ jobs:
           xcrun swiftc -O ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Core/Controllers/Motion/DeviceMotionSettings.swift ios/MeloIntegration/DeviceMotionChecks.swift -o ios/build/DeviceMotionChecks
           ios/build/DeviceMotionChecks
       - name: Check iOS CPU memory-table regression
-        run: dotnet run --project ios/MeloIntegration/MemoryChecks -c Release -p:NuGetAudit=false -p:BuildInParallel=false -p:UseSharedCompilation=false -p:GeneratePackageOnBuild=false
+        run: dotnet run --project ios/MeloIntegration/MemoryChecks -c Release -p:RestoreConfigFile="$PWD/ios/MeloIntegration/nuget.config" -p:NuGetAudit=false -p:BuildInParallel=false -p:UseSharedCompilation=false -p:GeneratePackageOnBuild=false
       - name: Check photo encoding and Metal 4 spatial scaling
         run: |
           xcrun swiftc -O ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Common/CaptureImageEncoder.swift \
