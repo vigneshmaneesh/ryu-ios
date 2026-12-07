@@ -13,13 +13,20 @@ namespace Ryujinx.Memory
         private readonly bool _isMirror;
         private readonly bool _viewCompatible;
         private readonly bool _forJit;
+        private DualMappedJitAllocator _dualMappedAllocator;
         private nint _sharedMemory;
         private nint _pointer;
+        private IntPtr _rxPointer;
 
         /// <summary>
         /// Pointer to the memory block data.
         /// </summary>
         public nint Pointer => _pointer;
+
+        /// <summary>
+        /// Pointer to the RX mapping, or returning _pointer if not dual-mapped.
+        /// </summary>
+        public IntPtr RxPointer => _rxPointer;
 
         /// <summary>
         /// Size of the memory block.
@@ -35,7 +42,14 @@ namespace Ryujinx.Memory
         /// <exception cref="PlatformNotSupportedException">Throw when the current platform is not supported</exception>
         public MemoryBlock(ulong size, MemoryAllocationFlags flags = MemoryAllocationFlags.None)
         {
-            if (flags.HasFlag(MemoryAllocationFlags.Mirrorable))
+            if (flags.HasFlag(MemoryAllocationFlags.DualMapping) && OperatingSystem.IsIOS())
+            {
+                _dualMappedAllocator = new DualMappedJitAllocator(size);
+                _pointer = _dualMappedAllocator.RwPtr;
+                _rxPointer = _dualMappedAllocator.RxPtr;
+                _forJit = true;
+            }
+            else if (flags.HasFlag(MemoryAllocationFlags.Mirrorable))
             {
                 _sharedMemory = MemoryManagement.CreateSharedMemory(size, flags.HasFlag(MemoryAllocationFlags.Reserve));
 
@@ -59,6 +73,9 @@ namespace Ryujinx.Memory
             }
 
             Size = size;
+
+            if (_dualMappedAllocator == null)
+                _rxPointer = _pointer;
         }
 
         /// <summary>
@@ -95,6 +112,20 @@ namespace Ryujinx.Memory
         }
 
         /// <summary>
+        /// Detaches StikDebug from the app, Indicating that the JIT regions have been mapped.
+        /// AFter this is called, We will not be able to map any more JIT memory for iOS 26+ (TXM)
+        /// </summary>
+        public void Detach()
+        {
+            if (!OperatingSystem.IsIOS()) { return; }
+
+            if (_dualMappedAllocator != null && DualMappedJitAllocator.hasTXM)
+            {
+                DualMappedJitAllocator.BreakJITDetach();
+            }
+        }
+
+        /// <summary>
         /// Commits a region of memory that has previously been reserved.
         /// This can be used to allocate memory on demand.
         /// </summary>
@@ -120,6 +151,45 @@ namespace Ryujinx.Memory
         public void Decommit(ulong offset, ulong size)
         {
             MemoryManagement.Decommit(GetPointerInternal(offset, size), size);
+        }
+
+        /// <summary>
+        /// Attempts to decommit a region of memory, returning false rather than throwing if the
+        /// host refuses to release the pages. The range must be host page aligned; callers are
+        /// responsible for making sure nothing else is still using it.
+        /// </summary>
+        /// <param name="offset">Starting offset of the range to be decommitted</param>
+        /// <param name="size">Size of the range to be decommitted</param>
+        /// <returns>True if the pages were released, false otherwise</returns>
+        public bool TryDecommit(ulong offset, ulong size)
+        {
+            return MemoryManagement.TryDecommit(GetPointerInternal(offset, size), size);
+        }
+
+        /// <summary>
+        /// Drops the physical pages backing a region, without decommitting it or changing its
+        /// protection, so the region stays mapped and usable. On platforms that zero fault in
+        /// (Darwin, Linux) it reads back as zero afterwards; on Windows the previous contents may
+        /// still be visible, so do not rely on this to clear data.
+        /// </summary>
+        /// <param name="offset">Starting offset of the range to discard, host page aligned</param>
+        /// <param name="size">Size of the range to discard, host page aligned</param>
+        /// <returns>True if the pages were released, false otherwise</returns>
+        public bool TryDiscard(ulong offset, ulong size)
+        {
+            return MemoryManagement.TryDiscard(GetPointerInternal(offset, size), size);
+        }
+
+        /// <summary>
+        /// Announces that a region previously passed to <see cref="TryDiscard"/> is about to be
+        /// used again, so the host stops counting it as reclaimable. Does not restore contents.
+        /// </summary>
+        /// <param name="offset">Starting offset of the range, host page aligned</param>
+        /// <param name="size">Size of the range, host page aligned</param>
+        /// <returns>True if the host accepted the hint, false otherwise</returns>
+        public bool TryUndiscard(ulong offset, ulong size)
+        {
+            return MemoryManagement.TryUndiscard(GetPointerInternal(offset, size), size);
         }
 
         /// <summary>
@@ -165,7 +235,9 @@ namespace Ryujinx.Memory
         /// <exception cref="MemoryProtectionException">Throw when <paramref name="permission"/> is invalid</exception>
         public void Reprotect(ulong offset, ulong size, MemoryPermission permission, bool throwOnFail = true)
         {
-            MemoryManagement.Reprotect(GetPointerInternal(offset, size), size, permission, _viewCompatible, throwOnFail);
+            if (_rxPointer == _pointer) {
+                MemoryManagement.Reprotect(GetPointerInternal(offset, size), size, permission, _viewCompatible, throwOnFail);
+            }
         }
 
         /// <summary>
@@ -389,7 +461,13 @@ namespace Ryujinx.Memory
             nint ptr = Interlocked.Exchange(ref _pointer, nint.Zero);
 
             // If pointer is null, the memory was already freed or never allocated.
-            if (ptr != nint.Zero)
+            if (_dualMappedAllocator != null && OperatingSystem.IsIOS())
+            {
+                _dualMappedAllocator.Dispose();
+                _dualMappedAllocator = null;
+                _rxPointer = IntPtr.Zero;
+            }
+            else if (ptr != nint.Zero)
             {
                 if (_usesSharedMemory)
                 {
@@ -426,7 +504,7 @@ namespace Ryujinx.Memory
                     return OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17134);
                 }
 
-                return OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();
+                return OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()  || OperatingSystem.IsIOS();
             }
 
             return true;
@@ -435,6 +513,11 @@ namespace Ryujinx.Memory
         public static ulong GetPageSize()
         {
             return (ulong)Environment.SystemPageSize;
+        }
+
+        public static bool DualMappedEnabled()
+        {
+            return OperatingSystem.IsIOS() ? DualMappedJitAllocator.dualMappingEnabled : false;
         }
 
         private static void ThrowInvalidMemoryRegionException() => throw new InvalidMemoryRegionException();

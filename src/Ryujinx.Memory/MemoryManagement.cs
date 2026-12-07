@@ -10,7 +10,7 @@ namespace Ryujinx.Memory
             {
                 return MemoryManagementWindows.Allocate((nint)size);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 return MemoryManagementUnix.Allocate(size, forJit);
             }
@@ -26,7 +26,7 @@ namespace Ryujinx.Memory
             {
                 return MemoryManagementWindows.Reserve((nint)size, viewCompatible);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 return MemoryManagementUnix.Reserve(size, forJit);
             }
@@ -42,7 +42,7 @@ namespace Ryujinx.Memory
             {
                 MemoryManagementWindows.Commit(address, (nint)size);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 MemoryManagementUnix.Commit(address, size, forJit);
             }
@@ -58,7 +58,7 @@ namespace Ryujinx.Memory
             {
                 MemoryManagementWindows.Decommit(address, (nint)size);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 MemoryManagementUnix.Decommit(address, size);
             }
@@ -68,13 +68,89 @@ namespace Ryujinx.Memory
             }
         }
 
+        /// <summary>
+        /// Attempts to decommit a range, returning false instead of throwing when the platform refuses.
+        /// </summary>
+        public static bool TryDecommit(nint address, ulong size)
+        {
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    MemoryManagementWindows.Decommit(address, (nint)size);
+
+                    return true;
+                }
+                else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+                {
+                    return MemoryManagementUnix.TryDecommit(address, size);
+                }
+            }
+            catch (SystemException)
+            {
+                return false;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Drops the physical pages backing a range without changing its protection or commit state, so the range stays usable. Returns false if the platform refuses.
+        /// </summary>
+        public static bool TryDiscard(nint address, ulong size)
+        {
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    return MemoryManagementWindows.TryDiscardPages(address, (nint)size);
+                }
+                else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+                {
+                    return MemoryManagementUnix.TryDiscardPages(address, size);
+                }
+            }
+            catch (SystemException)
+            {
+                return false;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Announces that a range previously passed to <see cref="TryDiscard"/> is about to be used again, so it stops being counted as reclaimable. Contents are left alone.
+        /// </summary>
+        public static bool TryUndiscard(nint address, ulong size)
+        {
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    // MEM_RESET_UNDO exists, but it can fail simply because the pages are already
+                    // gone, and nothing here depends on the outcome.
+                    return true;
+                }
+                else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+                {
+                    return MemoryManagementUnix.TryReuseDiscardedPages(address, size);
+                }
+            }
+            catch (SystemException)
+            {
+                return false;
+            }
+
+            return false;
+        }
+
         public static void MapView(nint sharedMemory, ulong srcOffset, nint address, ulong size, MemoryBlock owner)
         {
             if (OperatingSystem.IsWindows())
             {
                 MemoryManagementWindows.MapView(sharedMemory, srcOffset, address, (nint)size, owner);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 MemoryManagementUnix.MapView(sharedMemory, srcOffset, address, size);
             }
@@ -90,7 +166,7 @@ namespace Ryujinx.Memory
             {
                 MemoryManagementWindows.UnmapView(sharedMemory, address, (nint)size, owner);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 MemoryManagementUnix.UnmapView(address, size);
             }
@@ -108,7 +184,7 @@ namespace Ryujinx.Memory
             {
                 result = MemoryManagementWindows.Reprotect(address, (nint)size, permission, forView);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 result = MemoryManagementUnix.Reprotect(address, size, permission);
             }
@@ -129,7 +205,7 @@ namespace Ryujinx.Memory
             {
                 return MemoryManagementWindows.Free(address, (nint)size);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 return MemoryManagementUnix.Free(address);
             }
@@ -145,7 +221,7 @@ namespace Ryujinx.Memory
             {
                 return MemoryManagementWindows.CreateSharedMemory((nint)size, reserve);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 return MemoryManagementUnix.CreateSharedMemory(size, reserve);
             }
@@ -161,7 +237,7 @@ namespace Ryujinx.Memory
             {
                 MemoryManagementWindows.DestroySharedMemory(handle);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 MemoryManagementUnix.DestroySharedMemory(handle);
             }
@@ -177,7 +253,7 @@ namespace Ryujinx.Memory
             {
                 return MemoryManagementWindows.MapSharedMemory(handle);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 return MemoryManagementUnix.MapSharedMemory(handle, size);
             }
@@ -193,7 +269,7 @@ namespace Ryujinx.Memory
             {
                 MemoryManagementWindows.UnmapSharedMemory(address);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
             {
                 MemoryManagementUnix.UnmapSharedMemory(address, size);
             }

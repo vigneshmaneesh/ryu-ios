@@ -34,6 +34,8 @@ namespace Ryujinx.Graphics.Vulkan
                 DeviceName = Marshal.PtrToStringAnsi((nint)physicalDeviceProperties.DeviceName);
             }
 
+            // Effects.MetalFxBridge.TryProbe();
+
             uint propertiesCount = 0;
 
             api.GetPhysicalDeviceQueueFamilyProperties(physicalDevice, SpanHelpers.AsSpan(ref propertiesCount), Span<QueueFamilyProperties>.Empty);
@@ -57,6 +59,29 @@ namespace Ryujinx.Graphics.Vulkan
         public string Id => $"0x{PhysicalDeviceProperties.VendorID:X}_0x{PhysicalDeviceProperties.DeviceID:X}";
 
         public bool IsDeviceExtensionPresent(string extension) => DeviceExtensions.Contains(extension);
+
+        public unsafe bool SupportsPipelineCreationCacheControl(Vk api)
+        {
+            if (!IsDeviceExtensionPresent("VK_EXT_pipeline_creation_cache_control"))
+            {
+                return false;
+            }
+
+            PhysicalDevicePipelineCreationCacheControlFeaturesEXT featuresPipelineCreationCacheControl = new()
+            {
+                SType = StructureType.PhysicalDevicePipelineCreationCacheControlFeaturesExt,
+            };
+
+            PhysicalDeviceFeatures2 features2 = new()
+            {
+                SType = StructureType.PhysicalDeviceFeatures2,
+                PNext = &featuresPipelineCreationCacheControl,
+            };
+
+            api.GetPhysicalDeviceFeatures2(PhysicalDevice, &features2);
+
+            return featuresPipelineCreationCacheControl.PipelineCreationCacheControl;
+        }
 
         public unsafe bool TryGetPhysicalDeviceDriverPropertiesKHR(Vk api, out PhysicalDeviceDriverPropertiesKHR res)
         {

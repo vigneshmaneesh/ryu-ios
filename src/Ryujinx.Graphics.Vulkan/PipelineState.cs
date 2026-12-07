@@ -317,6 +317,7 @@ namespace Ryujinx.Graphics.Vulkan
         {
             HasTessellationControlShader = false;
             Stages = new NativeArray<PipelineShaderStageCreateInfo>(Constants.MaxShaderStages);
+            SpecializationData = SpecData.Empty;
 
             AdvancedBlendSrcPreMultiplied = true;
             AdvancedBlendDstPreMultiplied = true;
@@ -327,15 +328,38 @@ namespace Ryujinx.Graphics.Vulkan
             DepthMode = true;
         }
 
+        public PipelineState Clone()
+        {
+            PipelineState clone = new();
+            clone.Initialize();
+
+            clone.Internal = Internal;
+            clone.HasTessellationControlShader = HasTessellationControlShader;
+            clone.PipelineLayout = PipelineLayout;
+            clone.SpecializationData = SpecializationData;
+
+            Stages.AsSpan().CopyTo(clone.Stages.AsSpan());
+
+            return clone;
+        }
+
         public unsafe Auto<DisposablePipeline> CreateComputePipeline(
             VulkanRenderer gd,
             Device device,
             ShaderCollection program,
-            PipelineCache cache)
+            PipelineCache cache,
+            bool allowSynchronousCompile = true,
+            bool throwOnError = true,
+            bool cachePipelineFailure = true)
         {
             if (program.TryGetComputePipeline(ref SpecializationData, out Auto<DisposablePipeline> pipeline))
             {
                 return pipeline;
+            }
+
+            if (!allowSynchronousCompile)
+            {
+                return null;
             }
 
             ComputePipelineCreateInfo pipelineCreateInfo = new()
@@ -368,14 +392,43 @@ namespace Ryujinx.Graphics.Vulkan
                     pipelineCreateInfo.Stage.PSpecializationInfo = info;
                 }
 
-                gd.Api.CreateComputePipelines(device, cache, 1, &pipelineCreateInfo, null, &pipelineHandle).ThrowOnError();
+                Result result;
+
+                if (gd.PipelineCacheManager.IsMainCache(cache))
+                {
+                    lock (gd.PipelineCreationLock)
+                    {
+                        result = gd.Api.CreateComputePipelines(device, cache, 1, &pipelineCreateInfo, null, &pipelineHandle);
+                    }
+                }
+                else
+                {
+                    result = gd.Api.CreateComputePipelines(device, cache, 1, &pipelineCreateInfo, null, &pipelineHandle);
+                }
+
+                if (throwOnError)
+                {
+                    result.ThrowOnError();
+                }
+                else if (result.IsError)
+                {
+                    if (cachePipelineFailure)
+                    {
+                        program.AddComputePipeline(ref SpecializationData, null);
+                    }
+
+                    return null;
+                }
+            }
+
+            if (gd.PipelineCacheManager.IsMainCache(cache))
+            {
+                gd.PipelineCacheManager.NotifyMainPipelineCreated();
             }
 
             pipeline = new Auto<DisposablePipeline>(new DisposablePipeline(gd.Api, device, pipelineHandle));
 
-            program.AddComputePipeline(ref SpecializationData, pipeline);
-
-            return pipeline;
+            return program.AddComputePipeline(ref SpecializationData, pipeline);
         }
 
         public unsafe Auto<DisposablePipeline> CreateGraphicsPipeline(
@@ -384,11 +437,19 @@ namespace Ryujinx.Graphics.Vulkan
             ShaderCollection program,
             PipelineCache cache,
             RenderPass renderPass,
-            bool throwOnError = false)
+            bool throwOnError = false,
+            bool allowSynchronousCompile = true,
+            bool cachePipelineFailure = true,
+            bool failOnCompileRequired = false)
         {
             if (program.TryGetGraphicsPipeline(ref Internal, out Auto<DisposablePipeline> pipeline))
             {
                 return pipeline;
+            }
+
+            if (!allowSynchronousCompile)
+            {
+                return null;
             }
 
             Pipeline pipelineHandle = default;
@@ -418,7 +479,10 @@ namespace Ryujinx.Graphics.Vulkan
                 // If we find such a case, return null pipeline to skip the draw.
                 if (Topology == PrimitiveTopology.PatchList && !HasTessellationControlShader)
                 {
-                    program.AddGraphicsPipeline(ref Internal, null);
+                    if (cachePipelineFailure)
+                    {
+                        program.AddGraphicsPipeline(ref Internal, null);
+                    }
 
                     return null;
                 }
@@ -622,6 +686,11 @@ namespace Ryujinx.Graphics.Vulkan
                     }
                 }
 
+                if (failOnCompileRequired)
+                {
+                    flags |= PipelineCreateFlags.CreateFailOnPipelineCompileRequiredBitExt;
+                }
+
                 GraphicsPipelineCreateInfo pipelineCreateInfo = new()
                 {
                     SType = StructureType.GraphicsPipelineCreateInfo,
@@ -641,20 +710,41 @@ namespace Ryujinx.Graphics.Vulkan
                     RenderPass = renderPass,
                 };
 
-                Result result = gd.Api.CreateGraphicsPipelines(device, cache, 1, &pipelineCreateInfo, null, &pipelineHandle);
+                Result result;
 
-                if (throwOnError)
+                if (gd.PipelineCacheManager.IsMainCache(cache))
                 {
-                    result.ThrowOnError();
+                    bool lockTaken = false;
+
+                    try
+                    {
+                        if (failOnCompileRequired)
+                        {
+                            lockTaken = gd.PipelineCreationLock.TryEnter();
+                        }
+                        else
+                        {
+                            gd.PipelineCreationLock.Enter();
+                            lockTaken = true;
+                        }
+
+                        result = lockTaken
+                            ? gd.Api.CreateGraphicsPipelines(device, cache, 1, &pipelineCreateInfo, null, &pipelineHandle)
+                            : Result.PipelineCompileRequired;
+                    }
+                    finally
+                    {
+                        if (lockTaken)
+                        {
+                            gd.PipelineCreationLock.Exit();
+                        }
+                    }
                 }
-                else if (result.IsError)
+                else
                 {
-                    program.AddGraphicsPipeline(ref Internal, null);
-
-                    return null;
+                    result = gd.Api.CreateGraphicsPipelines(device, cache, 1, &pipelineCreateInfo, null, &pipelineHandle);
                 }
 
-                // Restore previous blend enable values if we changed it.
                 while (blendEnables != 0)
                 {
                     int i = BitOperations.TrailingZeroCount(blendEnables);
@@ -662,13 +752,34 @@ namespace Ryujinx.Graphics.Vulkan
                     colorBlendAttachmentStateSpan[i].BlendEnable = true;
                     blendEnables &= ~(1u << i);
                 }
+
+                if (result == Result.PipelineCompileRequired)
+                {
+                    return null;
+                }
+                else if (throwOnError)
+                {
+                    result.ThrowOnError();
+                }
+                else if (result.IsError)
+                {
+                    if (cachePipelineFailure)
+                    {
+                        program.AddGraphicsPipeline(ref Internal, null);
+                    }
+
+                    return null;
+                }
+            }
+
+            if (gd.PipelineCacheManager.IsMainCache(cache))
+            {
+                gd.PipelineCacheManager.NotifyMainPipelineCreated();
             }
 
             pipeline = new Auto<DisposablePipeline>(new DisposablePipeline(gd.Api, device, pipelineHandle));
 
-            program.AddGraphicsPipeline(ref Internal, pipeline);
-
-            return pipeline;
+            return program.AddGraphicsPipeline(ref Internal, pipeline);
         }
 
         private void UpdateVertexAttributeDescriptions(VulkanRenderer gd)

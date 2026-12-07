@@ -30,6 +30,7 @@ namespace Ryujinx.Graphics.Vulkan
         private WindowBase _window;
 
         private bool _initialized;
+        private readonly HashSet<TextureStorage> _presentationStorages = new();
 
         public uint ProgramCount { get; set; } = 0;
 
@@ -37,6 +38,7 @@ namespace Ryujinx.Graphics.Vulkan
         internal HardwareCapabilities Capabilities;
 
         internal Vk Api { get; private set; }
+        internal Instance VkInstance => _instance.Instance;
         internal KhrSurface SurfaceApi { get; private set; }
         internal KhrSwapchain SwapchainApi { get; private set; }
         internal ExtConditionalRendering ConditionalRenderingApi { get; private set; }
@@ -51,11 +53,15 @@ namespace Ryujinx.Graphics.Vulkan
         internal Queue BackgroundQueue { get; private set; }
         internal Lock BackgroundQueueLock { get; private set; }
         internal Lock QueueLock { get; private set; }
+        internal Lock PipelineCreationLock { get; private set; }
 
         internal MemoryAllocator MemoryAllocator { get; private set; }
         internal HostMemoryAllocator HostMemoryAllocator { get; private set; }
+        internal DonatedBufferAllocator DonatedBufferAllocator { get; private set; }
         internal CommandBufferPool CommandBufferPool { get; private set; }
         internal PipelineLayoutCache PipelineLayoutCache { get; private set; }
+        internal PipelineCacheManager PipelineCacheManager { get; private set; }
+        internal BackgroundCompilationScheduler BackgroundCompilationScheduler { get; private set; }
         internal BackgroundResources BackgroundResources { get; private set; }
         internal Action<Action> InterruptAction { get; private set; }
         internal SyncManager SyncManager { get; private set; }
@@ -74,11 +80,49 @@ namespace Ryujinx.Graphics.Vulkan
         internal HelperShader HelperShader { get; private set; }
         internal PipelineFull PipelineInternal => _pipeline;
 
+        internal void RegisterPresentationTexture(TextureView view)
+        {
+            if (view != null)
+            {
+                _presentationStorages.RemoveWhere(storage => storage.Disposed);
+                _presentationStorages.Add(view.Storage);
+            }
+        }
+
+        internal void UnregisterPresentationStorage(TextureStorage storage)
+        {
+            _presentationStorages.Remove(storage);
+        }
+
+        internal bool IsCriticalOffscreenTarget(FramebufferParams framebuffer)
+        {
+            if (framebuffer == null || framebuffer.AttachmentsCount == 0)
+            {
+                return false;
+            }
+
+            foreach (TextureStorage storage in _presentationStorages)
+            {
+                if (framebuffer.HasAttachment(storage))
+                {
+                    return false;
+                }
+            }
+
+            if (_presentationStorages.Count == 0)
+            {
+                return false;
+            }
+
+            return framebuffer.HasIncompleteAttachments();
+        }
+
         internal BarrierBatch Barriers { get; private set; }
 
         public IPipeline Pipeline => _pipeline;
 
         public IWindow Window => _window;
+
 
         private readonly Func<Instance, Vk, SurfaceKHR> _getSurface;
         private readonly Func<string[]> _getRequiredExtensions;
@@ -120,8 +164,10 @@ namespace Ryujinx.Graphics.Vulkan
             Textures = [];
             Samplers = [];
 
-            // Any device running on MacOS is using MoltenVK, even Intel and AMD vendors.
-            if (IsMoltenVk = OperatingSystem.IsMacOS())
+            IsMoltenVk = OperatingSystem.IsMacOS() || OperatingSystem.IsIOS();
+
+            // Any device running on macOS (even Intel and AMD vendors) & iOS is using MoltenVK.
+            if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
                 MVKInitialization.Initialize();
         }
 
@@ -369,7 +415,7 @@ namespace Ryujinx.Graphics.Vulkan
                 Vendor.ImgTec;
 
             GpuVendor = VendorUtils.GetNameFromId(properties.VendorID);
-            GpuDriver = hasDriverProperties && !OperatingSystem.IsMacOS() ?
+            GpuDriver = hasDriverProperties && !(OperatingSystem.IsMacOS() || OperatingSystem.IsIOS()) ?
                 VendorUtils.GetFriendlyDriverName(driverProperties.DriverID) : GpuVendor; // Fallback to vendor name if driver is unavailable or on MacOS where vendor is preferred.
 
             fixed (byte* deviceName = properties.DeviceName)
@@ -417,8 +463,10 @@ namespace Ryujinx.Graphics.Vulkan
                 properties.Limits.FramebufferDepthSampleCounts &
                 properties.Limits.FramebufferStencilSampleCounts;
 
+            bool supportsExtendedDynamicState = Environment.GetEnvironmentVariable("MVK_SUPPORTS_EXT_DYN_STATE") != "0" && _physicalDevice.IsDeviceExtensionPresent(ExtExtendedDynamicState.ExtensionName);
+
             Capabilities = new HardwareCapabilities(
-                _physicalDevice.IsDeviceExtensionPresent("VK_EXT_index_type_uint8"),
+                _physicalDevice.IsDeviceExtensionPresent("VK_EXT_index_type_uint8") && !IsMoltenVk,
                 supportsCustomBorderColor,
                 supportsBlendOperationAdvanced,
                 propertiesBlendOperationAdvanced.AdvancedBlendCorrelatedOverlap,
@@ -432,11 +480,11 @@ namespace Ryujinx.Graphics.Vulkan
                 _physicalDevice.IsDeviceExtensionPresent("VK_EXT_shader_stencil_export"),
                 features2.Features.ShaderStorageImageMultisample,
                 _physicalDevice.IsDeviceExtensionPresent(ExtConditionalRendering.ExtensionName),
-                _physicalDevice.IsDeviceExtensionPresent(ExtExtendedDynamicState.ExtensionName),
+                supportsExtendedDynamicState,
                 features2.Features.MultiViewport && !(IsMoltenVk && Vendor == Vendor.Amd), // Workaround for AMD on MoltenVK issue
-                featuresRobustness2.NullDescriptor || IsMoltenVk,
-                supportsPushDescriptors && !IsMoltenVk,
-                propertiesPushDescriptor.MaxPushDescriptors,
+                featuresRobustness2.NullDescriptor,
+                supportsPushDescriptors,
+                IsMoltenVk ? 8 : propertiesPushDescriptor.MaxPushDescriptors,
                 featuresPrimitiveTopologyListRestart.PrimitiveTopologyListRestart,
                 featuresPrimitiveTopologyListRestart.PrimitiveTopologyPatchListRestart,
                 supportsTransformFeedback,
@@ -463,6 +511,7 @@ namespace Ryujinx.Graphics.Vulkan
 
             Api.TryGetDeviceExtension(_instance.Instance, _device, out ExtExternalMemoryHost hostMemoryApi);
             HostMemoryAllocator = new HostMemoryAllocator(MemoryAllocator, Api, hostMemoryApi, _device);
+            DonatedBufferAllocator = new DonatedBufferAllocator(Api, _device, _physicalDevice, MemoryAllocator, hostMemoryApi);
 
             CommandBufferPool = new CommandBufferPool(Api, _device, Queue, QueueLock, queueFamilyIndex, IsQualcommProprietary);
 
@@ -508,6 +557,14 @@ namespace Ryujinx.Graphics.Vulkan
             Api.GetDeviceQueue(_device, queueFamilyIndex, 0, out Queue queue);
             Queue = queue;
             QueueLock = new();
+            PipelineCreationLock = new();
+            PipelineCacheManager = new(
+                Api,
+                _physicalDevice,
+                _device,
+                BackgroundCompilationScheduler.PipelineCacheCount,
+                PipelineCreationLock);
+            BackgroundCompilationScheduler = new(PipelineCacheManager);
 
             LoadFeatures(maxQueueCount, queueFamilyIndex);
 
@@ -562,18 +619,43 @@ namespace Ryujinx.Graphics.Vulkan
             ProgramCount++;
 
             bool isCompute = sources.Length == 1 && sources[0].Stage == ShaderStage.Compute;
+            bool compileInBackground = info.EnableAsyncCompile;
+            bool highPriorityBackgroundCompilation = compileInBackground && !info.FromCache;
 
             if (info.State.HasValue || isCompute)
             {
-                return new ShaderCollection(this, _device, sources, info.ResourceLayout, info.State ?? default, info.FromCache);
+                return new ShaderCollection(
+                    this,
+                    _device,
+                    sources,
+                    info.ResourceLayout,
+                    info.State ?? default,
+                    info.FromCache,
+                    compileInBackground,
+                    info.AllowAsyncCompileSkip,
+                    highPriorityBackgroundCompilation);
             }
 
-            return new ShaderCollection(this, _device, sources, info.ResourceLayout);
+            return new ShaderCollection(
+                this,
+                _device,
+                sources,
+                info.ResourceLayout,
+                compileInBackground: compileInBackground,
+                allowAsyncCompileSkip: info.AllowAsyncCompileSkip,
+                highPriorityBackgroundCompilation: highPriorityBackgroundCompilation);
         }
 
         internal ShaderCollection CreateProgramWithMinimalLayout(ShaderSource[] sources, ResourceLayout resourceLayout, SpecDescription[] specDescription = null)
         {
-            return new ShaderCollection(this, _device, sources, resourceLayout, specDescription, isMinimal: true);
+            return new ShaderCollection(
+                this,
+                _device,
+                sources,
+                resourceLayout,
+                specDescription,
+                isMinimal: true,
+                compileInBackground: false);
         }
 
         public ISampler CreateSampler(SamplerCreateInfo info)
@@ -660,13 +742,28 @@ namespace Ryujinx.Graphics.Vulkan
                 Format.Bc7Srgb,
                 Format.Bc7Unorm);
 
+
+            if (IsMoltenVk && !MoltenVkMetalInterop.SupportsBcTextureCompression(_physicalDevice.PhysicalDevice))
+            {
+                supportsBc123CompressionFormat = false;
+                supportsBc45CompressionFormat = false;
+                supportsBc67CompressionFormat = false;
+
+                Logger.Info?.Print(LogClass.Gpu, "Metal device does not support BC texture compression; using software decoding.");
+            }
+
+
             bool supportsEtc2CompressionFormat = FormatCapabilities.OptimalFormatsSupport(compressedFormatFeatureFlags,
                 Format.Etc2RgbaSrgb,
                 Format.Etc2RgbaUnorm,
                 Format.Etc2RgbPtaSrgb,
                 Format.Etc2RgbPtaUnorm,
                 Format.Etc2RgbSrgb,
-                Format.Etc2RgbUnorm);
+                Format.Etc2RgbUnorm,
+                Format.EacR11Unorm,
+                Format.EacR11Snorm,
+                Format.EacR11G11Unorm,
+                Format.EacR11G11Snorm);
 
             bool supports5BitComponentFormat = FormatCapabilities.OptimalFormatsSupport(compressedFormatFeatureFlags,
                 Format.R5G6B5Unorm,
@@ -775,7 +872,7 @@ namespace Ryujinx.Graphics.Vulkan
                 supportsShaderBallot: false,
                 supportsShaderBarrierDivergence: Vendor != Vendor.Intel,
                 supportsShaderFloat64: Capabilities.SupportsShaderFloat64,
-                supportsTextureGatherOffsets: features2.Features.ShaderImageGatherExtended && !IsMoltenVk,
+                supportsTextureGatherOffsets: features2.Features.ShaderImageGatherExtended,
                 supportsTextureShadowLod: false,
                 supportsVertexStoreAndAtomics: features2.Features.VertexPipelineStoresAndAtomics,
                 supportsViewportIndexVertexTessellation: featuresVk12.ShaderOutputViewportIndex,
@@ -1027,6 +1124,20 @@ namespace Ryujinx.Graphics.Vulkan
                 return;
             }
 
+            ShaderCollection[] shaders = new ShaderCollection[Shaders.Count];
+            Shaders.CopyTo(shaders);
+
+            foreach (ShaderCollection shader in shaders)
+            {
+                shader.WaitForBackgroundCompilation();
+            }
+
+            BackgroundCompilationScheduler.Dispose();
+
+            Api.DeviceWaitIdle(_device);
+
+            PipelineCacheManager.MergeAndSave();
+
             CommandBufferPool.Dispose();
             BackgroundResources.Dispose();
             _counters.Dispose();
@@ -1039,10 +1150,14 @@ namespace Ryujinx.Graphics.Vulkan
 
             MemoryAllocator.Dispose();
 
-            foreach (ShaderCollection shader in Shaders)
+            foreach (ShaderCollection shader in shaders)
             {
                 shader.Dispose();
             }
+
+            PipelineCacheManager.Dispose();
+
+            _presentationStorages.Clear();
 
             foreach (ITexture texture in Textures)
             {
@@ -1053,6 +1168,8 @@ namespace Ryujinx.Graphics.Vulkan
             {
                 sampler.Dispose();
             }
+
+            DonatedBufferAllocator.Dispose();
 
             SurfaceApi.DestroySurface(_instance.Instance, _surface, null);
 

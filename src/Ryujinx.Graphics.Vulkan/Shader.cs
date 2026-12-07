@@ -19,16 +19,22 @@ namespace Ryujinx.Graphics.Vulkan
 
         private static readonly nint _ptrMainEntryPointName = Marshal.StringToHGlobalAnsi("main");
 
+        private readonly VulkanRenderer _gd;
         private readonly Vk _api;
         private readonly Device _device;
         private readonly ShaderStageFlags _stage;
 
         private bool _disposed;
+        private int _compileStatus;
         private ShaderModule _module;
 
         public ShaderStageFlags StageFlags => _stage;
 
-        public ProgramLinkStatus CompileStatus { private set; get; }
+        public ProgramLinkStatus CompileStatus
+        {
+            get => (ProgramLinkStatus)Volatile.Read(ref _compileStatus);
+            private set => Volatile.Write(ref _compileStatus, (int)value);
+        }
 
         public readonly Task CompileTask;
 
@@ -41,7 +47,33 @@ namespace Ryujinx.Graphics.Vulkan
 
             _stage = shaderSource.Stage.Convert();
 
-            CompileTask = Task.Run(() =>
+            CompileTask = Task.Run(() => Compile(shaderSource));
+        }
+
+        public unsafe Shader(VulkanRenderer gd, Device device, ShaderSource shaderSource, bool compileAsync = true, bool highPriorityBackgroundCompilation = false)
+        {
+            _gd = gd;
+            _api = gd.Api;
+            _device = device;
+
+            CompileStatus = ProgramLinkStatus.Incomplete;
+
+            _stage = shaderSource.Stage.Convert();
+
+            if (compileAsync)
+            {
+                CompileTask = _gd.BackgroundCompilationScheduler.ScheduleShaderCompile(() => Compile(shaderSource), highPriorityBackgroundCompilation);
+            }
+            else
+            {
+                Compile(shaderSource);
+                CompileTask = Task.CompletedTask;
+            }
+        }
+
+        private unsafe void Compile(ShaderSource shaderSource)
+        {
+            try
             {
                 byte[] spirv = shaderSource.BinaryCode;
 
@@ -66,11 +98,17 @@ namespace Ryujinx.Graphics.Vulkan
                         PCode = (uint*)pCode,
                     };
 
-                    api.CreateShaderModule(device, in shaderModuleCreateInfo, null, out _module).ThrowOnError();
+                    _api.CreateShaderModule(_device, in shaderModuleCreateInfo, null, out _module).ThrowOnError();
                 }
 
                 CompileStatus = ProgramLinkStatus.Success;
-            });
+            }
+            catch (Exception e)
+            {
+                Logger.Error?.PrintMsg(LogClass.Gpu, $"Shader module compilation failed: {e.Message}");
+
+                CompileStatus = ProgramLinkStatus.Failure;
+            }
         }
 
         private unsafe static byte[] GlslToSpirv(string glsl, ShaderStage stage)
@@ -147,14 +185,35 @@ namespace Ryujinx.Graphics.Vulkan
 
         public void WaitForCompile()
         {
-            CompileTask.Wait();
+            try
+            {
+                CompileTask.Wait();
+            }
+            catch (AggregateException)
+            {
+                if (CompileStatus == ProgramLinkStatus.Incomplete)
+                {
+                    CompileStatus = ProgramLinkStatus.Failure;
+                }
+            }
+        }
+
+        public void PromoteCompilation()
+        {
+            _gd?.BackgroundCompilationScheduler.PromoteShaderCompile(CompileTask);
         }
 
         public unsafe void Dispose()
         {
             if (!_disposed)
             {
-                _api.DestroyShaderModule(_device, _module, null);
+                WaitForCompile();
+
+                if (_module.Handle != 0)
+                {
+                    _api.DestroyShaderModule(_device, _module, null);
+                }
+
                 _disposed = true;
             }
         }
