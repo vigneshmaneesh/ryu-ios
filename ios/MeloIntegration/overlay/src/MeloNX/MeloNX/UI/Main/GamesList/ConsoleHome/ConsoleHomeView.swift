@@ -129,8 +129,6 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
                 hintBar(metrics)
                     .padding(.horizontal, metrics.barInset)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
                     .opacity(appeared ? 1 : 0)
                     .animation(entry(0.18), value: appeared)
             }
@@ -424,23 +422,28 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
             Spacer()
 
-            if let game = selectedGame {
-                Button {
-                    openPanel(.options(game))
-                } label: {
-                    ConsoleHint(symbol: "plus.circle.fill", text: "Options", size: metrics.hintFont)
+            ForEach(homeHints) { hint in
+                Button { navigate(hint.event) } label: {
+                    ConsoleHint(symbol: hint.symbol, text: hint.title, size: metrics.hintFont)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-
-            Button {
-                activate(selectedItem)
-            } label: {
-                ConsoleHint(symbol: "a.circle.fill", text: selectedGame == nil ? "Add" : "Start", size: metrics.hintFont)
-            }
-            .buttonStyle(.plain)
         }
         .foregroundStyle(palette.ink)
+    }
+
+    private var homeHints: [ConsoleHintItem] {
+        switch focus {
+        case .dock(let index):
+            let item = ConsoleDockItem.allCases[index]
+            return item.needsGame && selectedGame == nil ? [.back()] : [.back(), .ok("Open")]
+        case .tiles:
+            if case .game = selectedItem { return [.options(), .ok("Start")] }
+            if case .viewMore = selectedItem { return [.ok("View More")] }
+            return [.ok("Add")]
+        }
     }
 
     private var handheldSymbol: String {

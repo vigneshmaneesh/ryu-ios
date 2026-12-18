@@ -38,6 +38,12 @@ extension View {
         }
     }
 
+    func consoleJITInput(_ send: @escaping @MainActor (MenuNavigation) -> Void) -> some View {
+        background {
+            ConsolePadHost(target: ConsolePadTarget(layer: 4, send: send), waitingForJIT: true)
+        }
+    }
+
     /// Read only B in a settings sheet. Never install button handlers over
     /// the mapping editor's capture handlers, or listen during a remap.
     func consoleSheetBack(_ close: @escaping @MainActor () -> Void) -> some View {
@@ -52,9 +58,15 @@ extension View {
 private struct ConsolePadHost: View {
     let target: ConsolePadTarget?
     var inSheet = false
+    var waitingForJIT = false
     @StateObject private var reader = ConsolePadReader()
 
     private var acceptsInput: Bool {
+        switch RyujinxController.shared.isRunning {
+        case .stopped where !waitingForJIT: break
+        case .started(_, .noJIT) where waitingForJIT: break
+        default: return false
+        }
         if !inSheet { return !ConsoleUIKit.isPresenting }
         guard let sheet = MainViewController.current?.presentedViewController else { return false }
         return !sheet.isBeingDismissed && sheet.presentedViewController == nil
@@ -66,7 +78,6 @@ private struct ConsolePadHost: View {
             .accessibilityHidden(true)
             .onReceive(reader.frames) { _ in
                 guard let target, UIApplication.shared.applicationState == .active,
-                      case .stopped = RyujinxController.shared.isRunning,
                       acceptsInput else {
                     reader.suspend()
                     return
@@ -83,11 +94,6 @@ private final class ConsolePadReader: ObservableObject {
     private var states: [ObjectIdentifier: ConsolePadState] = [:]
     private var layer: Int?
     private let standard = ControllerMapping.standard()
-    private let buttons: [(VirtualControllerButton, MenuNavigation)] = [
-        (.dPadUp, .up), (.dPadDown, .down), (.dPadLeft, .left), (.dPadRight, .right),
-        (.leftShoulder, .left), (.rightShoulder, .right),
-        (.A, .confirm), (.B, .cancel), (.start, .options), (.back, .options)
-    ]
 
     func suspend() {
         guard layer != nil else { return }
@@ -113,8 +119,8 @@ private final class ConsolePadReader: ObservableObject {
             let dpad = pad.extendedGamepad?.dpad ?? profile.dpads[GCInputDirectionPad]
             let elements = profile.buttons
             var pressed: UInt16 = 0
-            for (button, command) in buttons {
-                let input = mapping[button]
+            for (button, command) in ConsoleMenuButtons.bindings {
+                let input = ConsoleMenuButtons.input(for: button, in: mapping)
                 let element: GCControllerButtonInput?
                 switch input {
                 case .dpadUp: element = dpad?.up

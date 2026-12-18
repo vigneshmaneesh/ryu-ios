@@ -194,7 +194,22 @@ def apply_console_home(swift):
     menu = swift + 'Core/Controllers/Menu/'
     # ConsolePadState.swift owns the shared event enum and the testable button transitions.
     edit(menu + 'MenuNavigator.swift', 'enum MenuNavigation {\n    case up, down, left, right\n    case confirm, cancel\n}', '')
-    edit(menu + 'MenuNavigator.swift', '        .B: .cancel,\n', '        .B: .cancel,\n        .start: .options,\n        .back: .options,\n')
+    edit(menu + 'MenuNavigator.swift', '''    private static let buttonEvents: [VirtualControllerButton: MenuNavigation] = [
+        .dPadUp: .up,
+        .dPadDown: .down,
+        .dPadLeft: .left,
+        .dPadRight: .right,
+        .leftShoulder: .left,
+        .rightShoulder: .right,
+        .A: .confirm,
+        .B: .cancel,
+    ]''', '    private static let buttonEvents = Dictionary(uniqueKeysWithValues: ConsoleMenuButtons.bindings)')
+    # Only change menu handlers. Emulation and the binding editor retain the saved layout.
+    menu_inputs = '''    private func installMenuHandlers(_ mapping: ControllerMapping) {
+        for input in PhysicalInput.allCases where input != .unbound {
+            let targets = mapping.emulatedButtons(for: input)'''
+    edit(swift + 'Core/Controllers/NativeController.swift', menu_inputs,
+         menu_inputs.replace('mapping.emulatedButtons(for: input)', 'ConsoleMenuButtons.targets(for: input, in: mapping)'))
     edit(menu + 'MenuFocusScope.swift', 'case .confirm, .cancel: return', 'case .confirm, .cancel, .options: return')
     edit(menu + 'MenuFocusView.swift', '            onCancel?()\n',
          '            onCancel?()\n\n        case .options:\n            break\n')
@@ -491,6 +506,8 @@ def prepare(offline=False):
                       console_home='console home, inline global and per-game Settings, Profiles, Game Info, View More, loading screen and HUD; Settings > Interface > Console Home restores the original tabs',
                       controller_focus='one console input reader with live mapped controller state, modal suspension, release gating and a first responder subview',
                       console_settings_layout='compact phone settings rows, category rail, adaptive values and description strip',
+                      menu_buttons='A confirms and B goes back in console and classic menus, independently of gameplay remaps',
+                      console_jit='console JIT launch page with provider-aware hints, manual retry, back and a passive AirPlay mirror',
                       mip_chain_downscale='sub-native rendering keeps mipmapped texture storage and its views at native size',
                       guest_ram='stock MeloNX allocation flags; startup rollback and error details',
                       ram_donor='stock MeloNXRamDonor.appex, com.stossy11.MeloNX.RamDonor',
@@ -1904,37 +1921,26 @@ func jitEnabled() -> Bool {
     end = source.index('            ryujinxController.loadGames()', start)
     source = source[:start] + '            _ = jitEnabled()\n\n' + source[end:]
     path.write_text(source, encoding='utf-8', newline='\n')
+    edit(swift + 'UI/Main/ContentView.swift',
+         'Air.play(AnyView(NoJITView(game: game).environmentObject(ryujinxController)))',
+         'Air.play(AnyView(NoJITView(game: game, mirror: true).environmentObject(ryujinxController)))')
     path = DEST / (swift + 'UI/Main/NoJITView.swift')
     source = path.read_text(encoding='utf-8-sig')
-    source = source.replace('            Button("Go Back") {', '''            Button("Retry JIT activation") {
-                EnableJIT.enableJIT(nativeSettingsManager.jitProvider(JITProvider.disabled).value,
-                                    explicitRetry: true)
+    # Retain the stock presentation for people who turned off Console Home.
+    classic = source[source.index('        VStack(spacing: 20) {'):source.index('        .onAppear {\n            pulseAnimation = true')]
+    classic = (classic[:classic.index('            Button("Go Back") {')] +
+               '''            if provider != .disabled {
+                Button("Retry JIT activation") { handle(.confirm) }
             }
-            Text("Enable JIT in StikDebug, then return here. If memory preparation fails, retry explicitly; the app will stay here.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            Button("Go Back") { handle(.cancel) }
+''' + classic[classic.index('            .foregroundStyle(Color.accentColor)', classic.index('            Button("Go Back") {')):])
+    source = source[:source.index('struct NoJITView: View {')] + '''struct ClassicJITView: View {
+    let game: GameInfo
+    let provider: JITProvider
+    let handle: (MenuNavigation) -> Void
 
-            Button("Go Back") {''')
-    start = source.index('        .onAppear {\n            pulseAnimation = true')
-    source = source[:start] + '''        .task(id: game.titleId) { @MainActor in
-            pulseAnimation = true
-            EnableJIT.enableJIT(nativeSettingsManager.jitProvider(JITProvider.disabled).value)
-            while !Task.isCancelled {
-                guard case .started(let pendingGame, .noJIT) = ryujinxController.isRunning,
-                      pendingGame.titleId == game.titleId else { return }
-                if jitEnabled() {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                        ryujinxController.startGame(game)
-                    }
-                    return
-                }
-                do { try await Task.sleep(nanoseconds: 250_000_000) }
-                catch { return }
-            }
-        }
-    }
-}
-'''
+    var body: some View {
+''' + classic + '    }\n}\n'
     path.write_text(source, encoding='utf-8', newline='\n')
 
 if __name__ == '__main__':
