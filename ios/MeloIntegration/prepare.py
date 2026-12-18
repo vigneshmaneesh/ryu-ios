@@ -71,6 +71,86 @@ def pinned_sources(offline):
         raise RuntimeError('Pinned MeloNX/Ryubing sources are unavailable or do not match the expected trees')
     return snapshot
 
+def apply_console_home(swift):
+    """Console-style home screen (overlay UI/Main/GamesList/ConsoleHome). On by default;
+    Settings > Console Home switches back to MeloNX's Library and Settings tabs."""
+    edit(swift + 'UI/Main/ContentView.swift',
+         '''        TabView(selection: $selectedTab) {
+            GamesListView()
+                .tabItem { Label("Library", systemImage: "gamecontroller.fill") }
+                .tag(Tab.games)
+
+            SettingsView()
+                .tabItem { Label("Settings", systemImage: "gear") }
+                .tag(Tab.settings)
+        }
+        .accentColor(theme.accent.primary)''',
+         '''        ZStack {
+            if nativeSettingsManager.consoleHome(true).value {
+                GamesListView()
+            } else {
+                TabView(selection: $selectedTab) {
+                    GamesListView()
+                        .tabItem { Label("Library", systemImage: "gamecontroller.fill") }
+                        .tag(Tab.games)
+
+                    SettingsView()
+                        .tabItem { Label("Settings", systemImage: "gear") }
+                        .tag(Tab.settings)
+                }
+            }
+        }
+        .accentColor(theme.accent.primary)''')
+    games = swift + 'UI/Main/GamesList/GamesListView.swift'
+    edit(games,
+         '''            VStack {
+                if ryujinxController.games.isEmpty {''',
+         '''            VStack {
+                if nativeSettings.consoleHome(true).value {
+                    consoleHomeScreen
+                        .toolbar(.hidden, for: .navigationBar)
+                } else if ryujinxController.games.isEmpty {''')
+    # The console home shows the JIT dot in its own status bar.
+    edit(games, '            if ryujinxController.isJITEnabled {',
+         '            if ryujinxController.isJITEnabled && !nativeSettings.consoleHome(true).value {')
+    # Every launch (home row, library grid, shortcuts, auto-resume) updates the most-recent-first row.
+    edit(swift + 'Core/RyujinxController.swift', '    func startGame(_ game: GameInfo) {\n',
+         '    func startGame(_ game: GameInfo) {\n        ConsoleRecents.stamp(game)\n')
+    # A deleted game must leave the library at once, or its tile can still be started.
+    # Only its entry is removed; a full rescan would stall the UI on large libraries.
+    edit(games, '            try fileManager.removeItem(at: game.fileURL)\n',
+         '            try fileManager.removeItem(at: game.fileURL)\n'
+         '            ryujinxController.games.removeAll { $0.fileURL == game.fileURL }\n')
+    # The controller's + (menu/start) button opens a game's Options.
+    menu = swift + 'Core/Controllers/Menu/'
+    edit(menu + 'MenuNavigator.swift', '    case confirm, cancel\n}', '    case confirm, cancel\n    case options\n}')
+    edit(menu + 'MenuNavigator.swift', '        .B: .cancel,\n', '        .B: .cancel,\n        .start: .options,\n        .back: .options,\n')
+    edit(menu + 'MenuFocusScope.swift', 'case .confirm, .cancel: return', 'case .confirm, .cancel, .options: return')
+    edit(menu + 'MenuFocusView.swift', '            onCancel?()\n',
+         '            onCancel?()\n\n        case .options:\n            break\n')
+    edit(games, '        case .up, .down, .cancel:', '        case .up, .down, .cancel, .options:')
+    airplay = swift + 'UI/Main/AirplayView.swift'
+    edit(airplay, '        case .up, .down, .cancel:', '        case .up, .down, .cancel, .options:')
+    # The newest navigation listener receives controller input. With the console home on, the
+    # external-display library is view-only so it cannot take input from the home screen.
+    edit(airplay, '        .menuNavigation { event in',
+         '        .menuNavigation(isActive: !nativeSettingsManager.consoleHome(true).value) { event in')
+    edit(airplay, 'GameRowsView(games: ryujinxController.games) { game in',
+         'GameRowsView(games: ryujinxController.games, isActive: !nativeSettingsManager.consoleHome(true).value) { game in')
+    edit(airplay, 'GameGridView(games: ryujinxController.games, cardType: cardType) { game in',
+         'GameGridView(games: ryujinxController.games, cardType: cardType, isActive: !nativeSettingsManager.consoleHome(true).value) { game in')
+    edit(swift + 'UI/Main/Settings/SettingsView.swift',
+         '                Picker("Library View", selection:',
+         '''                NativeToggleRow("Console Home", icon: "square.grid.3x1.below.line.grid.1x2",
+                                isOn: nativeSettingsManager.consoleHome(true).projectedValue,
+                                info: "Shows your games as a console-style home screen: a row of game tiles with a button dock below. Turn off for the classic Library and Settings tabs.")
+                NativeToggleRow("Home Menu Sounds", icon: "speaker.wave.2.fill",
+                                isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true },
+                                              set: { UserDefaults.standard.set($0, forKey: "consoleHomeSounds") }),
+                                info: "Plays a short tick when the cursor moves on the console home. Follows the silent switch.")
+
+                Picker("Library View", selection:''')
+
 def apply_ryubing_1411_backports():
     """Game-relevant fixes from Ryubing 1.4.11 that the 1.3.352 pin lacks. 1.4.11 moved HLE
     services into Ryujinx.Horizon (#214); these are ported to the pinned HLE layout instead.
@@ -172,6 +252,7 @@ def prepare(offline=False):
     apply_switch_vsync_frame_limit(swift)
     apply_runtime_overhead(swift)
     apply_live_render_settings(swift)
+    apply_console_home(swift)
     # The host menu is revealed only by a narrow top-edge strip above gameplay.
     # Replace the old hide switch, including existing saved values.
     for settings_view in ('UI/Main/Settings/SettingsView.swift', 'UI/Main/Settings/PerGameSettings.swift'):
@@ -337,6 +418,7 @@ def prepare(offline=False):
                       switch_vsync_frame_limit='optional 60 FPS compositor pacing while retaining Switch swap intervals; overlay counts composed frames when enabled',
                       runtime_overhead='4 ms unsignalled input poll; cached input routing; 4 Hz HUD statistics observed only by the overlay; reused AVAudioPCMBuffers; released overlay/AirPlay/callback observers',
                       live_render_settings='in-game render scale and upscaler applied between guest frames; optional save to the game or global settings',
+                      console_home='console-style home screen (game tile row, round-button dock, hint bar) replacing the Library/Settings tabs; Settings > Console Home restores them',
                       mip_chain_downscale='sub-native rendering keeps mipmapped texture storage and its views at native size',
                       guest_ram='stock MeloNX allocation flags; startup rollback and error details',
                       ram_donor='stock MeloNXRamDonor.appex, com.stossy11.MeloNX.RamDonor',

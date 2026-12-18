@@ -1,0 +1,1345 @@
+//
+//  ConsoleHomeView.swift
+//  MeloNX
+//
+//  Ryu integration: a console-style home screen. One row of large game tiles
+//  with the selected title above it, a dock of round buttons and a controller
+//  hint bar, with a gliding cursor, a launch zoom and an Options panel that a
+//  controller can drive. Settings > Console Home switches back to the classic
+//  Library and Settings tabs.
+//
+
+import SwiftUI
+import UIKit
+import Combine
+import Network
+import AudioToolbox
+import UniformTypeIdentifiers
+
+extension GamesListView {
+    /// The console home, sharing the library's sheets, per-game menu and delete action.
+    var consoleHomeScreen: some View {
+        ConsoleHomeView(activeSheet: $activeSheet, controllerEditor: $controllerEditor,
+                        deleteGame: { deleteGame(game: $0) }) { game in
+            gameContextMenu(for: game)
+        }
+    }
+}
+
+// MARK: - Home screen
+
+struct ConsoleHomeView<GameMenu: View>: View {
+    @Binding var activeSheet: ActiveSheet?
+    @Binding var controllerEditor: GameInfo?
+    let deleteGame: (GameInfo) -> Void
+    let gameMenu: (GameInfo) -> GameMenu
+
+    @EnvironmentObject private var ryujinxController: RyujinxController
+    @ObservedObject private var controllers = ControllerManager.shared
+    @ObservedObject private var status = ConsoleStatusModel.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Held in @State while the home is on screen (each cursor step would otherwise write UserDefaults and
+    /// refresh every settings observer); saved when the home disappears and by ConsoleRecents at launch.
+    @State private var selectionKey = UserDefaults.standard.string(forKey: ConsoleRecents.selectionDefaultsKey) ?? ""
+    @State private var focus: ConsoleFocus = .tiles
+    @State private var panel: ConsolePanel?
+    @State private var panelFocus = 0
+    @State private var showingSettings = false
+    @State private var importing = false
+    @State private var avatar: UIImage?
+    @State private var profileName = ""
+    @State private var appeared = false
+    @State private var launchingKey: String?
+    @Namespace private var cursorSpace
+
+    @State private var showingLibrary = false
+    @State private var edgeBump = 0
+    @State private var bumpDirection: CGFloat = 1
+    @State private var launchTick = 0
+    @AppStorage("consoleHomeSounds") private var menuSounds = true
+
+    /// The cursor's quick, lightly damped glide between tiles and dock buttons.
+    private var cursorSpring: Animation {
+        reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.22, dampingFraction: 0.88)
+    }
+
+    private func entry(_ delay: Double = 0) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.35, dampingFraction: 0.9).delay(delay)
+    }
+
+    /// The row shows the most recently played games first (up to 12); View More lists everything.
+    private var rowItems: [ConsoleRowItem] {
+        let games = ConsoleRecents.ordered(ryujinxController.games)
+        var items: [ConsoleRowItem] = games.prefix(ConsoleRecents.rowLimit).map { ConsoleRowItem.game($0) }
+        items.append(.addGame)
+        if !games.isEmpty { items.append(.viewMore) }
+        return items
+    }
+
+    private func selectedIndex(in items: [ConsoleRowItem]) -> Int {
+        items.firstIndex { $0.key == selectionKey } ?? 0
+    }
+
+    private var selectedItem: ConsoleRowItem {
+        let items = rowItems
+        return items[selectedIndex(in: items)]
+    }
+
+    private var selectedGame: GameInfo? {
+        if case .game(let game) = selectedItem { return game }
+        return nil
+    }
+
+    private var isActive: Bool {
+        activeSheet == nil && controllerEditor == nil && !showingSettings && !showingLibrary && panel == nil
+            && !importing && launchingKey == nil
+    }
+
+    /// One value for "the cursor moved", so a tap that changes both focus and selection ticks once.
+    private var cursorSignature: String {
+        switch focus {
+        case .tiles: "tiles|\(selectionKey)"
+        case .dock(let index): "dock|\(index)"
+        }
+    }
+
+    /// UIKit alerts and pickers are invisible to SwiftUI; a controller press must not act behind them.
+    private var uiKitIsPresenting: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first?.rootViewController?.presentedViewController != nil
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let metrics = ConsoleMetrics(size: geo.size)
+
+            VStack(spacing: 0) {
+                topBar(metrics)
+                    .padding(.horizontal, metrics.barInset)
+                    .padding(.top, 12)
+                    .opacity(appeared ? 1 : 0)
+                    .animation(entry(), value: appeared)
+
+                Spacer(minLength: 0)
+
+                tileRow(metrics)
+
+                Spacer(minLength: 6)
+
+                dock(metrics)
+                    .offset(y: appeared || reduceMotion ? 0 : 36)
+                    .opacity(appeared ? 1 : 0)
+                    .animation(entry(0.12), value: appeared)
+
+                hintBar(metrics)
+                    .padding(.horizontal, metrics.barInset)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+                    .opacity(appeared ? 1 : 0)
+                    .animation(entry(0.18), value: appeared)
+            }
+        }
+        .background(palette.background.ignoresSafeArea())
+        .overlay {
+            if let panel {
+                ConsolePanelView(title: panelTitle(panel), subtitle: panelSubtitle(panel),
+                                 actions: panelActions(panel), focus: $panelFocus,
+                                 palette: palette, cursorSpring: cursorSpring) {
+                    closePanel()
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
+        .overlay {
+            // The launch zoom ends on black, which the emulator's loading screen continues from.
+            Color.black
+                .ignoresSafeArea()
+                .opacity(launchingKey == nil ? 0 : 1)
+                .allowsHitTesting(launchingKey != nil)
+        }
+        .statusBarHidden(true)
+        .sensoryFeedback(.selection, trigger: cursorSignature)
+        .sensoryFeedback(.selection, trigger: panelFocus)
+        .sensoryFeedback(.impact(weight: .light), trigger: edgeBump)
+        .sensoryFeedback(.impact(weight: .medium), trigger: launchTick)
+        .onChange(of: cursorSignature) { _, _ in ConsoleSounds.tick(enabled: menuSounds) }
+        .onChange(of: panelFocus) { _, _ in ConsoleSounds.tick(enabled: menuSounds) }
+        .menuNavigation(isActive: isActive) { navigate($0) }
+        .onAppear {
+            loadProfile()
+            launchingKey = nil
+            appeared = true
+        }
+        .onDisappear {
+            // A launch has just recorded the played game as the selection; keep that one.
+            guard Date().timeIntervalSince(ConsoleRecents.lastStamp) > 3 else { return }
+            UserDefaults.standard.set(selectionKey, forKey: ConsoleRecents.selectionDefaultsKey)
+        }
+        .onChange(of: isActive) { _, active in
+            if active { loadProfile() }
+        }
+        .fullScreenCover(isPresented: $showingLibrary) {
+            libraryScreen
+        }
+        .fullScreenCover(isPresented: $showingSettings) {
+            SettingsView()
+                // B returns to the home screen, so a controller is never stuck in Settings.
+                .menuNavigation { event in
+                    if case .cancel = event { showingSettings = false }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Button {
+                        showingSettings = false
+                    } label: {
+                        Label("Back to Home", systemImage: "house.fill")
+                            .font(.headline)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(20)
+                }
+        }
+    }
+
+    private var palette: ConsolePalette { ConsolePalette(colorScheme) }
+
+    // MARK: Top bar
+
+    private func topBar(_ metrics: ConsoleMetrics) -> some View {
+        HStack(spacing: 14) {
+            Button {
+                activeSheet = .account
+            } label: {
+                ConsoleAvatar(image: avatar, side: metrics.avatar, palette: palette)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(profileName.isEmpty ? "Profiles" : "Profile: \(profileName)")
+
+            Spacer()
+
+            if ryujinxController.isJITEnabled {
+                Circle()
+                    .fill(checkAppEntitlement("com.apple.developer.kernel.increased-memory-limit") ? Color.green : Color.orange)
+                    .frame(width: 9, height: 9)
+                    .accessibilityLabel("JIT enabled")
+            }
+
+            TimelineView(.everyMinute) { context in
+                Text(context.date, format: .dateTime.hour().minute())
+                    .font(.system(size: metrics.statusFont, weight: .medium).monospacedDigit())
+            }
+
+            if status.isOnline {
+                Image(systemName: status.isOnWiFi ? "wifi" : "antenna.radiowaves.left.and.right")
+                    .font(.system(size: metrics.statusFont, weight: .semibold))
+            }
+
+            if let battery = status.batterySymbol {
+                Image(systemName: battery)
+                    .font(.system(size: metrics.statusFont + 2))
+                    .accessibilityLabel("Battery \(Int(status.batteryLevel * 100)) percent")
+            }
+        }
+        .foregroundStyle(palette.ink)
+    }
+
+    // MARK: Game row
+
+    private func tileRow(_ metrics: ConsoleMetrics) -> some View {
+        let items = rowItems
+        let selected = selectedIndex(in: items)
+        let direction = bumpDirection
+        let tileSide = metrics.tile
+
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .bottom, spacing: metrics.tileSpacing) {
+                    ForEach(Array(items.enumerated()), id: \.element.key) { index, item in
+                        tile(for: item, selected: index == selected, metrics: metrics)
+                            .offset(x: appeared || reduceMotion ? 0 : metrics.tile * 0.5)
+                            .opacity(appeared ? 1 : 0)
+                            .animation(entry(0.04 + Double(min(index, 10)) * 0.03), value: appeared)
+                            .zIndex(item.key == launchingKey ? 1 : 0)
+                            .id(item.key)
+                    }
+                }
+                .padding(.horizontal, metrics.rowInset)
+                .padding(.vertical, 20)
+                // The row nudges and springs back at either end instead of wrapping round.
+                .keyframeAnimator(initialValue: CGFloat(0), trigger: edgeBump) { content, x in
+                    content.offset(x: x * direction)
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        CubicKeyframe(6, duration: 0.06)
+                        SpringKeyframe(0, duration: 0.2, spring: .smooth)
+                    }
+                }
+            }
+            .scrollClipDisabled()
+            .onAppear {
+                proxy.scrollTo(items[selected].key, anchor: .center)
+            }
+            // Follows the resolved index, so it also scrolls when the library finishes loading.
+            .onChange(of: selected) { _, index in
+                let key = items.indices.contains(index) ? items[index].key : items[0].key
+                withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(key) }
+            }
+            // Rotation, Split View or Stage Manager resizes the tiles; keep the cursor in view.
+            .onChange(of: tileSide) { _, _ in
+                proxy.scrollTo(items[selected].key, anchor: .center)
+            }
+        }
+    }
+
+    /// First tap moves the cursor, a tap on the selected tile starts it, a long press opens Options.
+    private func tile(for item: ConsoleRowItem, selected: Bool, metrics: ConsoleMetrics) -> some View {
+        ConsoleTile(item: item, side: metrics.tile, selected: selected,
+                    showsRing: selected && focus == .tiles, launching: item.key == launchingKey,
+                    animated: !reduceMotion, cursorSpace: cursorSpace, palette: palette)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(cursorSpring) {
+                    focus = .tiles
+                    if !selected { selectionKey = item.key }
+                }
+                if selected { activate(item) }
+            }
+            .onLongPressGesture(minimumDuration: 0.4) {
+                guard case .game(let game) = item else { return }
+                withAnimation(cursorSpring) {
+                    focus = .tiles
+                    selectionKey = item.key
+                }
+                openPanel(.options(game))
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.title)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityHint(selected ? "Opens it" : "Selects it")
+            .accessibilityAction(named: "Options") {
+                if case .game(let game) = item { openPanel(.options(game)) }
+            }
+    }
+
+    // MARK: Library (View More)
+
+    private var libraryScreen: some View {
+        ConsoleLibraryView(games: ryujinxController.games, palette: palette, animated: !reduceMotion,
+                           cursorSpring: cursorSpring,
+                           onStart: { game in closeLibrary { launch(game, key: nil) } },
+                           onOptions: { game in
+                               closeLibrary {
+                                   selectionKey = ConsoleRowItem.game(game).key
+                                   openPanel(.options(game))
+                               }
+                           },
+                           onClose: { showingLibrary = false })
+    }
+
+    /// Sheets and panels belong to the home screen, so the library closes before they open.
+    private func closeLibrary(then action: @escaping () -> Void) {
+        showingLibrary = false
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            action()
+        }
+    }
+
+    // MARK: Dock
+
+    private func dock(_ metrics: ConsoleMetrics) -> some View {
+        let items = ConsoleDockItem.allCases
+        let button = metrics.dockButton(count: items.count)
+        let capsule = HStack(spacing: button * 0.22) {
+            ForEach(Array(items.enumerated()), id: \.element) { index, item in
+                Button {
+                    perform(item)
+                } label: {
+                    ConsoleDockButton(item: item, side: button, focused: focus == .dock(index),
+                                      busy: item == .system && ryujinxController.firmwareInstallState.isInstalling,
+                                      cursorSpace: cursorSpace, palette: palette)
+                }
+                .buttonStyle(ConsolePressStyle())
+                .disabled(item.needsGame && selectedGame == nil)
+                .accessibilityLabel(item.title)
+            }
+        }
+        .padding(.horizontal, button * 0.32)
+        .padding(.vertical, button * 0.2)
+        .background(Capsule().fill(palette.dock))
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.06), radius: 8, y: 2)
+
+        return VStack(spacing: 6) {
+            Text(focusedDockTitle ?? " ")
+                .font(.system(size: metrics.hintFont, weight: .medium))
+                .foregroundStyle(palette.ink)
+                .opacity(focusedDockTitle == nil ? 0 : 1)
+
+            // Narrow screens (iPhone portrait) scroll the dock rather than shrinking its buttons.
+            ViewThatFits(in: .horizontal) {
+                capsule
+                ScrollView(.horizontal, showsIndicators: false) {
+                    capsule.padding(.horizontal, 12).padding(.vertical, 8)
+                }
+                .scrollClipDisabled()
+            }
+        }
+    }
+
+    private var focusedDockTitle: String? {
+        guard case .dock(let index) = focus, ConsoleDockItem.allCases.indices.contains(index) else { return nil }
+        return ConsoleDockItem.allCases[index].title
+    }
+
+    // MARK: Hint bar
+
+    private func hintBar(_ metrics: ConsoleMetrics) -> some View {
+        HStack(spacing: 18) {
+            Image(systemName: controllers.hasPhysicalController ? "gamecontroller.fill" : handheldSymbol)
+                .font(.system(size: metrics.hintFont + 4))
+                .accessibilityLabel(controllers.hasPhysicalController ? "Controller connected" : "Touch controls")
+
+            Spacer()
+
+            if let game = selectedGame {
+                Button {
+                    openPanel(.options(game))
+                } label: {
+                    ConsoleHint(symbol: "plus.circle.fill", text: "Options", size: metrics.hintFont)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                activate(selectedItem)
+            } label: {
+                ConsoleHint(symbol: "a.circle.fill", text: selectedGame == nil ? "Add" : "Start", size: metrics.hintFont)
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(palette.ink)
+    }
+
+    private var handheldSymbol: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "ipad.landscape" : "iphone.landscape"
+    }
+
+    // MARK: Actions
+
+    private func activate(_ item: ConsoleRowItem) {
+        guard launchingKey == nil else { return }
+        switch item {
+        case .addGame:
+            perform(.addGame)
+        case .viewMore:
+            showingLibrary = true
+        case .game(let game):
+            launch(game, key: item.key)
+        }
+    }
+
+    private func launch(_ game: GameInfo, key: String?) {
+        launchTick += 1
+        guard !reduceMotion, let key else {
+            ryujinxController.startGame(game)
+            return
+        }
+        // Zoom the tile and fade to black, then hand over to the emulator.
+        withAnimation(.easeIn(duration: 0.28)) { launchingKey = key }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            // Do not start emulation if the app went to the background during the zoom.
+            guard UIApplication.shared.applicationState == .active else {
+                withAnimation(.easeOut(duration: 0.2)) { launchingKey = nil }
+                return
+            }
+            ryujinxController.startGame(game)
+            // If the home screen is still showing (the launch was refused), bring it back.
+            try? await Task.sleep(for: .milliseconds(1500))
+            withAnimation(.easeOut(duration: 0.25)) { launchingKey = nil }
+        }
+    }
+
+    private func perform(_ item: ConsoleDockItem) {
+        switch item {
+        case .addGame:
+            importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleAddingGame(result: $0) }
+        case .openGame:
+            importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleRunningGame(result: $0) }
+        case .gameSettings:
+            if let game = selectedGame { activeSheet = .perGameSettings(game: game) }
+        case .controllerLayout:
+            if let game = selectedGame { controllerEditor = game }
+        case .profiles:
+            activeSheet = .account
+        case .system:
+            openPanel(.system)
+        case .files:
+            URL.documentsDirectory.openInFiles()
+        case .settings:
+            showingSettings = true
+        case .reload:
+            ryujinxController.loadGames()
+        }
+    }
+
+    /// The document picker is presented by UIKit, out of SwiftUI's sight; keep controller input
+    /// away from the hidden home screen until it reports back (pick, cancel or no presenter).
+    private func importFiles(types: [UTType], securityScoped: Bool = true,
+                             completion: @escaping (Result<[URL], Error>) -> Void) {
+        importing = true
+        FileImporterManager.shared.importFiles(types: types, securityScoped: securityScoped) { result in
+            importing = false
+            completion(result)
+        }
+    }
+
+    private func importFirmware() {
+        importFiles(types: [.folder, .zip, .xci], securityScoped: false) {
+            ryujinxController.handleFirmwareImport(result: $0)
+        }
+    }
+
+    // MARK: Options and System panel
+
+    private func openPanel(_ newPanel: ConsolePanel) {
+        panelFocus = 0
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { panel = newPanel }
+    }
+
+    private func closePanel() {
+        withAnimation(.easeOut(duration: 0.18)) { panel = nil }
+    }
+
+    private func panelTitle(_ panel: ConsolePanel) -> String {
+        switch panel {
+        case .options(let game): game.titleName
+        case .confirmDelete(let game): "Delete \(game.titleName)?"
+        case .system: ryujinxController.firmwareInstallState.isInstalling ? "Installing Firmware\u{2026}" : "System"
+        }
+    }
+
+    private func panelSubtitle(_ panel: ConsolePanel) -> String? {
+        switch panel {
+        case .options(let game):
+            return [game.developer, game.version].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+        case .confirmDelete:
+            return "The game file is removed from the MeloNX folder. Saves are kept."
+        case .system:
+            if ryujinxController.firmwareInstalled { return "Firmware \(ryujinxController.firmwareVersion)" }
+            return "No firmware installed"
+        }
+    }
+
+    private func panelActions(_ panel: ConsolePanel) -> [ConsoleAction] {
+        switch panel {
+        case .options(let game):
+            var actions: [ConsoleAction] = [
+                ConsoleAction("Start", "play.fill") { launch(game, key: ConsoleRowItem.game(game).key) },
+                ConsoleAction("Game Info", "info.circle") { activeSheet = .gameInfo(game: game) },
+                ConsoleAction("Game Settings", ryujinxController.hasPerGameConfig(game.titleId) ? "checkmark.circle" : "gearshape") {
+                    activeSheet = .perGameSettings(game: game)
+                },
+                ConsoleAction("Controller Layout", "formfitting.gamecontroller") { controllerEditor = game },
+                ConsoleAction("Update Manager", "arrow.up.circle") { activeSheet = .update(game: game) },
+                ConsoleAction("DLC Manager", "plus.circle") { activeSheet = .dlc(game: game) },
+                ConsoleAction("Mod Manager", "folder.circle") { activeSheet = .mods(game: game) },
+            ]
+            actions += SaveDataType.allCases.map { type in
+                ConsoleAction("Open \(type.name)", type.symbol) { ryujinxController.openSaveDirectory(for: game, type: type) }
+            }
+            actions += [
+                ConsoleAction("Clear Shader Cache", "trash", destructive: true) { ryujinxController.clearShaderCacheWithConfirmation(game) },
+                ConsoleAction("Delete Game", "trash.fill", destructive: true, keepsPanel: true) { openPanel(.confirmDelete(game)) },
+            ]
+            return actions
+        case .confirmDelete(let game):
+            return [
+                ConsoleAction("Cancel", "xmark", keepsPanel: true) { openPanel(.options(game)) },
+                ConsoleAction("Delete Game", "trash.fill", destructive: true) { deleteGame(game) },
+            ]
+        case .system:
+            guard !ryujinxController.firmwareInstallState.isInstalling else {
+                return [ConsoleAction("Close", "xmark") {}]
+            }
+            var actions: [ConsoleAction] = []
+            if ryujinxController.firmwareInstalled {
+                actions.append(ConsoleAction("Launch Mii Maker", "person.crop.circle") {
+                    let applet = GameInfo(containerFolder: URL(string: "none")!, fileType: .item,
+                                          fileURL: URL(string: "0x0100000000001009")!, titleName: "Mii Maker",
+                                          titleId: "0", developer: "Nintendo", version: ryujinxController.firmwareVersion)
+                    ryujinxController.startGame(applet)
+                })
+                actions.append(ConsoleAction("Update Firmware", "arrow.down.circle") { importFirmware() })
+            } else {
+                actions.append(ConsoleAction("Install Firmware", "square.and.arrow.down") { importFirmware() })
+            }
+            actions.append(ConsoleAction("Open Game File", "play.rectangle") { perform(.openGame) })
+            actions.append(ConsoleAction("Show MeloNX Folder", "folder") { URL.documentsDirectory.openInFiles() })
+            actions.append(ConsoleAction("Reload Games", "arrow.clockwise") { ryujinxController.loadGames() })
+            return actions
+        }
+    }
+
+    // MARK: Controller navigation
+
+    private func navigate(_ event: MenuNavigation) {
+        guard !uiKitIsPresenting else { return }
+        let dockCount = ConsoleDockItem.allCases.count
+        let items = rowItems
+        let selected = selectedIndex(in: items)
+        switch (focus, event) {
+        case (.tiles, .left):
+            if selected == 0 { bump(-1) } else { withAnimation(cursorSpring) { selectionKey = items[selected - 1].key } }
+        case (.tiles, .right):
+            if selected == items.count - 1 { bump(1) } else { withAnimation(cursorSpring) { selectionKey = items[selected + 1].key } }
+        case (.tiles, .down):
+            withAnimation(cursorSpring) { focus = .dock(0) }
+        case (.tiles, .confirm):
+            activate(items[selected])
+        case (.tiles, .options):
+            if case .game(let game) = items[selected] { openPanel(.options(game)) }
+        case (.dock(let index), .left):
+            if index > 0 { withAnimation(cursorSpring) { focus = .dock(index - 1) } }
+        case (.dock(let index), .right):
+            if index < dockCount - 1 { withAnimation(cursorSpring) { focus = .dock(index + 1) } }
+        case (.dock, .up), (.dock, .cancel):
+            withAnimation(cursorSpring) { focus = .tiles }
+        case (.dock(let index), .confirm):
+            let item = ConsoleDockItem.allCases[index]
+            if !(item.needsGame && selectedGame == nil) { perform(item) }
+        default:
+            break
+        }
+    }
+
+    private func bump(_ direction: CGFloat) {
+        guard !reduceMotion else { return }
+        bumpDirection = direction
+        edgeBump += 1
+    }
+
+    // MARK: Profile
+
+    private func loadProfile() {
+        let url = URL.documentsDirectory.appendingPathComponent("system").appendingPathComponent("Profiles.json")
+        guard let data = try? Data(contentsOf: url),
+              let profiles = try? JSONDecoder().decode(Profiles.self, from: data),
+              let current = profiles.profiles.first(where: { $0.user_id == profiles.last_opened }) ?? profiles.profiles.first else {
+            avatar = nil
+            profileName = ""
+            return
+        }
+        profileName = current.name
+        avatar = Data(base64Encoded: current.image ?? "").flatMap(UIImage.init(data:))
+    }
+}
+
+// MARK: - Model
+
+enum ConsoleFocus: Hashable {
+    case tiles
+    case dock(Int)
+}
+
+enum ConsolePanel {
+    case options(GameInfo)
+    case confirmDelete(GameInfo)
+    case system
+}
+
+struct ConsoleAction: Identifiable {
+    let id: String
+    let title: String
+    let symbol: String
+    let destructive: Bool
+    /// Actions that swap to another panel keep it open; the rest close it first.
+    let keepsPanel: Bool
+    let run: () -> Void
+
+    init(_ title: String, _ symbol: String, destructive: Bool = false, keepsPanel: Bool = false, run: @escaping () -> Void) {
+        self.id = title
+        self.title = title
+        self.symbol = symbol
+        self.destructive = destructive
+        self.keepsPanel = keepsPanel
+        self.run = run
+    }
+}
+
+enum ConsoleRowItem {
+    case game(GameInfo)
+    case addGame
+    case viewMore
+
+    var key: String {
+        switch self {
+        case .game(let game): ConsoleRecents.key(for: game)
+        case .addGame: "console-home.add-game"
+        case .viewMore: "console-home.view-more"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .game(let game): game.titleName
+        case .addGame: "Add Game"
+        case .viewMore: "View More"
+        }
+    }
+
+    /// A neutral format tag shown above game tiles (the file type, not any console marker).
+    var badge: String? {
+        guard case .game(let game) = self else { return nil }
+        let ext = game.fileURL.pathExtension.uppercased()
+        return ext.isEmpty ? nil : ext
+    }
+}
+
+/// Last-played times, so the home row lists the most recent games first.
+enum ConsoleRecents {
+    static let rowLimit = 12
+    static let selectionDefaultsKey = "consoleHomeSelection"
+    private static let timesDefaultsKey = "consoleHomeLastPlayed"
+    private static let keep = 50
+    /// When the last launch was recorded; the home screen does not overwrite that selection as it disappears.
+    private(set) static var lastStamp = Date.distantPast
+
+    /// A key that survives reinstalls (the app container path changes): title ID plus file name.
+    static func key(for game: GameInfo) -> String {
+        "\(game.titleId)|\(game.fileURL.lastPathComponent)"
+    }
+
+    /// Called at the start of every launch: moves the game to the front of the row and puts the cursor on it.
+    static func stamp(_ game: GameInfo) {
+        guard game.titleId != "0" else { return }   // built-in applets such as Mii Maker
+        let gameKey = key(for: game)
+        var times = UserDefaults.standard.dictionary(forKey: timesDefaultsKey) as? [String: Double] ?? [:]
+        times[gameKey] = Date().timeIntervalSince1970
+        if times.count > keep {
+            let newest = times.sorted { $0.value > $1.value }.prefix(keep)
+            times = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
+        }
+        UserDefaults.standard.set(times, forKey: timesDefaultsKey)
+        UserDefaults.standard.set(gameKey, forKey: selectionDefaultsKey)
+        lastStamp = Date()
+    }
+
+    static func ordered(_ games: [GameInfo]) -> [GameInfo] {
+        let times = UserDefaults.standard.dictionary(forKey: timesDefaultsKey) as? [String: Double] ?? [:]
+        guard !times.isEmpty else { return games }
+        return games.enumerated().sorted { lhs, rhs in
+            let left = times[key(for: lhs.element)] ?? 0
+            let right = times[key(for: rhs.element)] ?? 0
+            return left != right ? left > right : lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+}
+
+/// Short original menu sounds: the system's keyboard tick, which follows the ring/silent switch.
+enum ConsoleSounds {
+    static func tick(enabled: Bool) {
+        guard enabled else { return }
+        AudioServicesPlaySystemSound(1104)
+    }
+}
+
+enum ConsoleDockItem: CaseIterable, Hashable {
+    case addGame, openGame, gameSettings, controllerLayout, profiles, files, system, settings, reload
+
+    var title: String {
+        switch self {
+        case .addGame: "Add Game"
+        case .openGame: "Open Game File"
+        case .gameSettings: "Game Settings"
+        case .controllerLayout: "Controller Layout"
+        case .profiles: "Profiles"
+        case .system: "System"
+        case .files: "MeloNX Folder"
+        case .settings: "Settings"
+        case .reload: "Reload Games"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .addGame: "plus"
+        case .openGame: "play.rectangle.fill"
+        case .gameSettings: "slider.horizontal.3"
+        case .controllerLayout: "formfitting.gamecontroller"
+        case .profiles: "person.2.fill"
+        case .system: "cpu.fill"
+        case .files: "folder.fill"
+        case .settings: "gearshape.fill"
+        case .reload: "arrow.clockwise"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .addGame: Color(red: 0.90, green: 0.12, blue: 0.16)
+        case .openGame: Color(red: 0.96, green: 0.55, blue: 0.10)
+        case .gameSettings: Color(red: 0.22, green: 0.70, blue: 0.29)
+        case .controllerLayout: Color(red: 0.55, green: 0.55, blue: 0.58)
+        case .profiles: Color(red: 0.89, green: 0.20, blue: 0.36)
+        case .system: Color(red: 0.12, green: 0.68, blue: 0.80)
+        case .files: Color(red: 0.16, green: 0.45, blue: 0.92)
+        case .settings: Color(red: 0.50, green: 0.50, blue: 0.54)
+        case .reload: Color(red: 0.50, green: 0.50, blue: 0.54)
+        }
+    }
+
+    /// The first button is drawn filled, like a console's featured service.
+    var isFeatured: Bool { self == .addGame }
+
+    var needsGame: Bool { self == .gameSettings || self == .controllerLayout }
+}
+
+/// Sizes derived from the available area, so the same layout works on iPhone and iPad in either orientation.
+struct ConsoleMetrics {
+    let size: CGSize
+
+    private var isPortrait: Bool { size.height > size.width }
+
+    var tile: CGFloat {
+        let raw = isPortrait ? size.width * 0.44 : min(size.height * 0.33, size.width * 0.205)
+        return min(max(raw, 96), 340)
+    }
+
+    var tileSpacing: CGFloat { tile * 0.075 }
+    var rowInset: CGFloat { isPortrait ? 22 : max(30, size.width * 0.07) }
+    var barInset: CGFloat { isPortrait ? 18 : max(22, size.width * 0.045) }
+    var avatar: CGFloat { min(max(tile * 0.24, 30), 46) }
+    var statusFont: CGFloat { min(max(tile * 0.1, 14), 19) }
+    var hintFont: CGFloat { min(max(tile * 0.085, 12), 16) }
+
+    func dockButton(count: Int) -> CGFloat {
+        min(max(tile * 0.28, 40), 56)
+    }
+}
+
+struct ConsolePalette {
+    let background: Color
+    let ink: Color
+    let title: Color
+    let dock: Color
+    let button: Color
+    let tilePlaceholder: Color
+    let panel: Color
+
+    init(_ scheme: ColorScheme) {
+        if scheme == .dark {
+            background = Color(red: 0.13, green: 0.13, blue: 0.14)
+            ink = Color(white: 0.92)
+            title = Color(red: 0.47, green: 0.68, blue: 1.0)
+            dock = Color.white.opacity(0.07)
+            button = Color(white: 0.24)
+            tilePlaceholder = Color(white: 0.22)
+            panel = Color(white: 0.19)
+        } else {
+            background = Color(red: 0.925, green: 0.925, blue: 0.93)
+            ink = Color(white: 0.16)
+            title = Color(red: 0.17, green: 0.42, blue: 0.93)
+            dock = Color.white.opacity(0.75)
+            button = .white
+            tilePlaceholder = Color(white: 0.82)
+            panel = Color(white: 0.97)
+        }
+    }
+}
+
+// MARK: - Pieces
+
+private struct ConsoleTile: View {
+    let item: ConsoleRowItem
+    let side: CGFloat
+    let selected: Bool
+    let showsRing: Bool
+    let launching: Bool
+    let animated: Bool
+    let cursorSpace: Namespace.ID
+    let palette: ConsolePalette
+
+    private var radius: CGFloat { side * 0.10 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: side * 0.04) {
+            Text(item.title)
+                .font(.system(size: max(12, side * 0.085), weight: .medium))
+                .foregroundStyle(palette.title)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(width: side, alignment: .leading)
+                .opacity(selected ? 1 : 0)
+                .accessibilityHidden(true)
+
+            if let badge = item.badge {
+                Text(badge)
+                    .font(.system(size: max(9, side * 0.065), weight: .semibold))
+                    .foregroundStyle(palette.ink.opacity(0.75))
+                    .padding(.horizontal, 6)
+                    .frame(height: max(14, side * 0.11))
+                    .background(Capsule().fill(palette.ink.opacity(0.12)))
+                    .accessibilityHidden(true)
+            }
+
+            artwork
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay {
+                    if showsRing {
+                        ConsoleSelectionRing(cornerRadius: radius)
+                            .matchedGeometryEffect(id: "console-cursor", in: cursorSpace)
+                    }
+                }
+                .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+                // A small bounce when the cursor lands on this tile.
+                .keyframeAnimator(initialValue: CGFloat(1), trigger: selected) { content, scale in
+                    content.scaleEffect(selected && animated ? scale : 1)
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        CubicKeyframe(1.03, duration: 0.08)
+                        SpringKeyframe(1.0, duration: 0.18, spring: .smooth)
+                    }
+                }
+                .scaleEffect(launching ? 1.1 : 1)
+        }
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
+        switch item {
+        case .game(let game):
+            if let image = ConsoleIconCache.image(for: game) {
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    palette.tilePlaceholder
+                    VStack(spacing: 8) {
+                        Image(systemName: "gamecontroller.fill")
+                            .font(.system(size: side * 0.22))
+                        Text(game.titleName)
+                            .font(.system(size: max(11, side * 0.075), weight: .semibold))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .padding(.horizontal, 8)
+                    }
+                    .foregroundStyle(palette.ink.opacity(0.7))
+                }
+            }
+        case .viewMore:
+            ZStack {
+                palette.tilePlaceholder.opacity(0.7)
+                VStack(spacing: 8) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: side * 0.24, weight: .medium))
+                    Text("View More")
+                        .font(.system(size: max(11, side * 0.08), weight: .semibold))
+                }
+                .foregroundStyle(palette.ink.opacity(0.65))
+            }
+        case .addGame:
+            ZStack {
+                palette.button.opacity(0.6)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(palette.ink.opacity(0.25), style: StrokeStyle(lineWidth: 2, dash: [7, 6]))
+                VStack(spacing: 8) {
+                    Image(systemName: "plus")
+                        .font(.system(size: side * 0.22, weight: .semibold))
+                    Text("Add Game")
+                        .font(.system(size: max(11, side * 0.08), weight: .semibold))
+                }
+                .foregroundStyle(palette.ink.opacity(0.6))
+            }
+        }
+    }
+}
+
+/// The cursor: a cyan-to-violet border whose colours flow around it, with a white inner line and a slow glow.
+struct ConsoleSelectionRing: View {
+    let cornerRadius: CGFloat
+    var width: CGFloat = 4
+
+    @State private var spin = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// A blue-weighted rainbow that loops: blues and violets cover most of the ring, warm tones a short arc.
+    private static let gradient = Gradient(stops: [
+        .init(color: Color(red: 0.25, green: 0.85, blue: 1.0), location: 0.0),
+        .init(color: Color(red: 0.30, green: 0.50, blue: 1.0), location: 0.22),
+        .init(color: Color(red: 0.42, green: 0.36, blue: 1.0), location: 0.44),
+        .init(color: Color(red: 0.70, green: 0.42, blue: 1.0), location: 0.64),
+        .init(color: Color(red: 1.0, green: 0.42, blue: 0.78), location: 0.76),
+        .init(color: Color(red: 1.0, green: 0.63, blue: 0.25), location: 0.86),
+        .init(color: Color(red: 0.25, green: 0.85, blue: 1.0), location: 1.0),
+    ])
+
+    var body: some View {
+        ZStack {
+            // A rotating sweep, cut to the ring's shape: the colour travels round, it does not pulse.
+            AngularGradient(gradient: Self.gradient, center: .center)
+                .scaleEffect(1.6)
+                .rotationEffect(.degrees(spin))
+                .mask {
+                    RoundedRectangle(cornerRadius: cornerRadius + width + 2, style: .continuous)
+                        .strokeBorder(lineWidth: width)
+                }
+                .padding(-(width + 2))
+            RoundedRectangle(cornerRadius: cornerRadius + 2, style: .continuous)
+                .strokeBorder(Color.white, lineWidth: 2)
+                .padding(-2)
+        }
+        .shadow(color: Color(red: 0.30, green: 0.50, blue: 1.0).opacity(0.35), radius: width * 2)
+        .allowsHitTesting(false)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.linear(duration: 3.0).repeatForever(autoreverses: false)) { spin = 360 }
+        }
+    }
+}
+
+private struct ConsoleDockButton: View {
+    let item: ConsoleDockItem
+    let side: CGFloat
+    let focused: Bool
+    let busy: Bool
+    let cursorSpace: Namespace.ID
+    let palette: ConsolePalette
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(item.isFeatured ? item.tint : palette.button)
+                .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: item.symbol)
+                    .font(.system(size: side * 0.4, weight: .semibold))
+                    .foregroundStyle(item.isFeatured ? Color.white : item.tint)
+            }
+        }
+        .frame(width: side, height: side)
+        .opacity(isEnabled ? 1 : 0.4)
+        .overlay {
+            if focused {
+                ConsoleSelectionRing(cornerRadius: side / 2, width: 3)
+                    .matchedGeometryEffect(id: "console-cursor", in: cursorSpace)
+            }
+        }
+        .scaleEffect(focused ? 1.05 : 1)
+    }
+}
+
+/// View More: every game as a grid of console tiles. Touch: tap selects, tap again starts, long press
+/// opens Options. Controller: D-pad moves, A starts, + or - opens Options, B returns home.
+private struct ConsoleLibraryView: View {
+    let games: [GameInfo]
+    let palette: ConsolePalette
+    let animated: Bool
+    let cursorSpring: Animation
+    let onStart: (GameInfo) -> Void
+    let onOptions: (GameInfo) -> Void
+    let onClose: () -> Void
+
+    @State private var focus = 0
+    @Namespace private var cursorSpace
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(max(geo.size.width / (geo.size.width > geo.size.height ? 7.2 : 3.6), 84), 200)
+            let columns = max(1, Int((geo.size.width - 48) / (side + side * 0.14)))
+
+            VStack(spacing: 0) {
+                HStack {
+                    Text("All Games")
+                        .font(.title2.weight(.semibold))
+                    Text("\(games.count)")
+                        .font(.title3)
+                        .foregroundStyle(palette.ink.opacity(0.5))
+                    Spacer()
+                    Button(action: onClose) {
+                        ConsoleHint(symbol: "b.circle.fill", text: "Back", size: 15)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .foregroundStyle(palette.ink)
+                .padding(.horizontal, 28)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: side * 0.14), count: columns),
+                                  spacing: side * 0.1) {
+                            ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
+                                ConsoleTile(item: .game(game), side: side, selected: index == focus, showsRing: index == focus,
+                                            launching: false, animated: animated, cursorSpace: cursorSpace, palette: palette)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        if index == focus { onStart(game) } else { withAnimation(cursorSpring) { focus = index } }
+                                    }
+                                    .onLongPressGesture(minimumDuration: 0.4) { onOptions(game) }
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel(game.titleName)
+                                    .accessibilityAddTraits(.isButton)
+                                    .accessibilityAction(named: "Options") { onOptions(game) }
+                                    .id(index)
+                            }
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 16)
+                    }
+                    .scrollClipDisabled()
+                    .onChange(of: focus) { _, index in
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(index) }
+                    }
+                }
+            }
+            .menuNavigation { event in
+                guard !games.isEmpty else {
+                    if case .cancel = event { onClose() }
+                    return
+                }
+                switch event {
+                case .left: withAnimation(cursorSpring) { focus = max(0, focus - 1) }
+                case .right: withAnimation(cursorSpring) { focus = min(games.count - 1, focus + 1) }
+                case .up: withAnimation(cursorSpring) { focus = max(0, focus - columns) }
+                case .down: withAnimation(cursorSpring) { focus = min(games.count - 1, focus + columns) }
+                case .confirm: if games.indices.contains(focus) { onStart(games[focus]) }
+                case .options: if games.indices.contains(focus) { onOptions(games[focus]) }
+                case .cancel: onClose()
+                }
+            }
+        }
+        .background(palette.background.ignoresSafeArea())
+        .statusBarHidden(true)
+        .sensoryFeedback(.selection, trigger: focus)
+    }
+}
+
+/// A centred list of actions over a dimmed home screen. Works with touch and with a controller
+/// (up/down to move, A to choose, B to close), unlike system alerts.
+private struct ConsolePanelView: View {
+    let title: String
+    let subtitle: String?
+    let actions: [ConsoleAction]
+    @Binding var focus: Int
+    let palette: ConsolePalette
+    let cursorSpring: Animation
+    let close: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .onTapGesture(perform: close)
+
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.headline)
+                        .lineLimit(2)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 10)
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 4) {
+                            ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                                Button {
+                                    focus = index
+                                    choose(action)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: action.symbol)
+                                            .frame(width: 24)
+                                        Text(action.title)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(action.destructive ? Color.red : palette.ink)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 11)
+                                    .background {
+                                        if index == focus {
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(palette.title.opacity(0.12))
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(index)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    // As tall as the rows need, shrinking (and scrolling) when the screen is shorter.
+                    .frame(maxHeight: CGFloat(actions.count) * 48 + 4)
+                    .onChange(of: focus) { _, index in
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(index) }
+                    }
+                }
+
+                HStack(spacing: 16) {
+                    Spacer()
+                    ConsoleHint(symbol: "b.circle.fill", text: "Back", size: 13)
+                        .onTapGesture(perform: close)
+                    ConsoleHint(symbol: "a.circle.fill", text: "OK", size: 13)
+                }
+                .foregroundStyle(palette.ink)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            }
+            .frame(maxWidth: 420)
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
+            .padding(24)
+        }
+        .menuNavigation { event in
+            switch event {
+            case .up: withAnimation(cursorSpring) { focus = max(0, focus - 1) }
+            case .down: withAnimation(cursorSpring) { focus = min(actions.count - 1, focus + 1) }
+            case .confirm: if actions.indices.contains(focus) { choose(actions[focus]) }
+            case .cancel, .options: close()
+            case .left, .right: break
+            }
+        }
+    }
+
+    private func choose(_ action: ConsoleAction) {
+        if !action.keepsPanel { close() }
+        action.run()
+    }
+}
+
+private struct ConsoleAvatar: View {
+    let image: UIImage?
+    let side: CGFloat
+    let palette: ConsolePalette
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .foregroundStyle(palette.ink.opacity(0.5))
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Color.white, lineWidth: 2))
+        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+    }
+}
+
+private struct ConsoleHint: View {
+    let symbol: String
+    let text: String
+    let size: CGFloat
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: size + 3))
+            Text(text)
+                .font(.system(size: size, weight: .medium))
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+private struct ConsolePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+// MARK: - Helpers
+
+/// Decoded game icons, so tiles do not decode image data on every redraw.
+enum ConsoleIconCache {
+    private static let cache = NSCache<NSURL, UIImage>()
+
+    static func image(for game: GameInfo) -> UIImage? {
+        let key = game.fileURL as NSURL
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let data = game.iconData, let image = UIImage(data: data) else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
+/// Battery and network state for the status bar. One shared instance; every update arrives on the main queue.
+final class ConsoleStatusModel: ObservableObject {
+    static let shared = ConsoleStatusModel()
+
+    @Published private(set) var batteryLevel: Float = -1
+    @Published private(set) var batteryState: UIDevice.BatteryState = .unknown
+    @Published private(set) var isOnline = false
+    @Published private(set) var isOnWiFi = false
+
+    private let monitor = NWPathMonitor()
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        refreshBattery()
+        for name in [UIDevice.batteryLevelDidChangeNotification, UIDevice.batteryStateDidChangeNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshBattery() }
+            })
+        }
+        monitor.pathUpdateHandler = { [weak self] path in
+            MainActor.assumeIsolated {
+                self?.isOnline = path.status == .satisfied
+                self?.isOnWiFi = path.usesInterfaceType(.wifi)
+            }
+        }
+        // The main queue keeps every update on the main actor.
+        monitor.start(queue: .main)
+    }
+
+    private func refreshBattery() {
+        batteryLevel = UIDevice.current.batteryLevel
+        batteryState = UIDevice.current.batteryState
+    }
+
+    var batterySymbol: String? {
+        guard batteryLevel >= 0 else { return nil }
+        if batteryState == .charging || batteryState == .full { return "battery.100percent.bolt" }
+        switch batteryLevel {
+        case 0.88...: return "battery.100percent"
+        case 0.63...: return "battery.75percent"
+        case 0.38...: return "battery.50percent"
+        case 0.13...: return "battery.25percent"
+        default: return "battery.0percent"
+        }
+    }
+}
