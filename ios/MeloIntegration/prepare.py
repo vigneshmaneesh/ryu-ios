@@ -28,6 +28,7 @@ BASE_TREE = '17040761c16b5d7bf0d3e55d9334b139f2e1390d'
 PINS_REF = 'refs/pins/upstream'
 PINS_URL = (os.environ.get('GITHUB_SERVER_URL', 'https://github.com') + '/'
             + os.environ.get('GITHUB_REPOSITORY', 'vigneshmaneesh/ryu-ios') + '.git')
+DMA_CLASS_MERGED_SHA256 = 'ed8adb7e9605c365c414f65c02e887f16879172579dd27abe1fa359250fa1b35'
 LIBHAC_PACKAGE = HERE / 'LocalPackages/ryujinx.libhac.0.21.0-alpha.133.nupkg'
 LIBHAC_SHA512 = 'Yvuwdo+us8XvmxxNBXcrDelXXyzY6ceiaX/I72VM+RVL9ng0A994usncH3ERkIxhR+qnmI3S9OCORXoCqCgSzQ=='
 
@@ -70,6 +71,31 @@ def pinned_sources(offline):
         raise RuntimeError('Pinned MeloNX/Ryubing sources are unavailable or do not match the expected trees')
     return snapshot
 
+def apply_ryubing_1411_backports():
+    """Game-relevant fixes from Ryubing 1.4.11 that the 1.3.352 pin lacks. 1.4.11 moved HLE
+    services into Ryujinx.Horizon (#214); these are ported to the pinned HLE layout instead.
+    #221 (DMA) lives in overlay/src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs."""
+    # #217: am IApplicationFunctions command 29, read from the running application's NACP.
+    # CMIF lays raw outputs out by ascending alignment: s32 at offset 0, s64 at offset 8.
+    edit('src/Ryujinx.HLE/HOS/Services/Am/AppletOE/ApplicationProxyService/ApplicationProxy/IApplicationFunctions.cs',
+         '''        [CommandCmif(30)]
+        // BeginBlockingHomeButtonShortAndLongPressed()''',
+         '''        [CommandCmif(29)] // 11.0.0+
+        // GetCacheStorageMax() -> (s32 index_max, s64 data_and_journal_size_max)
+        public ResultCode GetCacheStorageMax(ServiceCtx context)
+        {
+            ApplicationControlProperty nacp = context.Device.Processes.GetProcess(_pid).ApplicationControlProperties;
+
+            context.ResponseData.Write((int)nacp.CacheStorageIndexMax);
+            context.ResponseData.Write(0); // Padding
+            context.ResponseData.Write(nacp.CacheStorageDataAndJournalSizeMax);
+
+            return ResultCode.Success;
+        }
+
+        [CommandCmif(30)]
+        // BeginBlockingHomeButtonShortAndLongPressed()''')
+
 def verify_libhac_package():
     digest = hashlib.sha512(LIBHAC_PACKAGE.read_bytes()).digest()
     if base64.b64encode(digest).decode() != LIBHAC_SHA512:
@@ -101,6 +127,11 @@ def prepare(offline=False):
             assert match[1] == block['ours'] and match[2] == block['theirs'], file['path']
             source = source[:match.start()] + block['resolution'] + source[match.end():]
         path.write_text(source, encoding='utf-8', newline='\n')
+    # The DmaClass.cs overlay is the merged file with Ryubing 1.4.11's #221 DMA fixes;
+    # refuse to replace a merged file it was not made from.
+    dma = DEST / 'src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs'
+    if hashlib.sha256(dma.read_bytes()).hexdigest() != DMA_CLASS_MERGED_SHA256:
+        raise RuntimeError('DmaClass.cs changed upstream; re-merge the Ryubing #221 overlay')
     # Keep original archive/callback/native libraries; apply the focused JIT flow fix.
     overlay = HERE / 'overlay'
     if overlay.exists():
@@ -117,6 +148,7 @@ def prepare(offline=False):
     edit('src/ARMeilleure/Translation/PTC/Ptc.cs',
          'private const uint InternalVersion = 7031;',
          'private const uint InternalVersion = 7032;')
+    apply_ryubing_1411_backports()
     # Upstream moved sparse-table selection out of AddressTable.CreateForArm;
     # retain MeloNX's iOS restriction at both new call sites.
     for backend in ('Jit/JitCpuContext.cs', 'LightningJit/LightningJitCpuContext.cs'):
@@ -293,6 +325,7 @@ def prepare(offline=False):
                       jit_flow='single activation handoff, explicit retry, cancelled view polling',
                       cpu_tables='multi-level on iOS for both CPU backends; no 1 TiB sparse reservation',
                       cpu_backport='Ryubing 1.3.356 A32 single-precision less-than comparison fix; PTC version 7032',
+                      ryubing_1411_backports='am IApplicationFunctions GetCacheStorageMax (#217); DMA launch parameters, no-transfer launches and constant remap fills (#221, fill sizing corrected)',
                       in_game_menu='32-point top-edge strip reveals safe corner icon for 6 seconds; non-cancelling touch observer; session-only live docked mode toggle',
                       profiles='engine-backed selection and edits preserve profile IDs; refresh restores the selected profile',
                       photos='add-only Photos access; host screenshots and guest album captures use native image encoding; local copy survives denied access',
