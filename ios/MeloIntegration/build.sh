@@ -5,6 +5,10 @@ root="$PWD"
 source_root="$root/ios/build/melonx"
 deps="$source_root/src/MeloNX/MeloNX/Dependencies"
 
+xcrun swiftc -O "$source_root/src/MeloNX/MeloNX/UI/Main/GamesList/ConsoleHome/ConsolePadState.swift" \
+  ios/MeloIntegration/ConsolePadChecks.swift -o ios/build/ConsolePadChecks
+ios/build/ConsolePadChecks
+
 dotnet workload install mobile-librarybuilder --skip-manifest-update
 
 # Use MeloNX's supplied MoltenVK and BreakpointJIT machine code unchanged.

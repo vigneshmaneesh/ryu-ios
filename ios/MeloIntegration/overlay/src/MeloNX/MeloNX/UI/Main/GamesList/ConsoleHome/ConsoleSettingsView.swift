@@ -237,7 +237,7 @@ struct ConsoleSettingsView: View {
         let hints = hintItems(rows: rows, focus: focusIndex)
 
         return ConsolePageChrome(title: pageTitle, symbol: pageSymbol, trailing: pageTrailing,
-                                 hints: hints, palette: palette, send: { event in handle(event) }) {
+                                 hints: hints, palette: palette, compact: true, send: { event in handle(event) }) {
             pageContent(rows: rows, focus: focusIndex)
         }
         .consolePanel($panel, palette: palette, cursorSpring: cursorAnimation, reduceMotion: reduceMotion)
@@ -252,7 +252,7 @@ struct ConsoleSettingsView: View {
             let index = saved.flatMap { updated.firstIndex(of: $0) } ?? focus
             focus = ConsoleFocus.clamp(index, in: rows)
         }
-        .menuNavigation(isActive: isListening) { event in handle(event) }
+        .consoleNavigation(isActive: isListening) { event in handle(event) }
         .sheet(item: $sheet, onDismiss: { MainViewController.reclaimControllerInput() }) { item in
             sheetContent(item)
         }
@@ -267,15 +267,16 @@ struct ConsoleSettingsView: View {
 
     private func pageContent(rows: [ConsoleRow], focus focusIndex: Int) -> some View {
         GeometryReader { geo in
-            let compact = geo.size.width < 640
-            let railWidth: CGFloat = compact ? 76 : min(max(geo.size.width * 0.28, 200), 300)
+            let compact = geo.size.width < 620
+            let railWidth: CGFloat = compact ? 60 : min(max(geo.size.width * 0.24, 176), 250)
             HStack(spacing: 0) {
                 rail(compact: compact)
                     .frame(width: railWidth)
                 Rectangle()
                     .fill(palette.separator)
                     .frame(width: 1)
-                contentPane(rows: rows, focus: focusIndex)
+                contentPane(rows: rows, focus: focusIndex, narrow: geo.size.width - railWidth < 385,
+                            short: geo.size.height < 360)
             }
         }
     }
@@ -290,10 +291,10 @@ struct ConsoleSettingsView: View {
         }
     }
 
-    private func contentPane(rows: [ConsoleRow], focus focusIndex: Int) -> some View {
+    private func contentPane(rows: [ConsoleRow], focus focusIndex: Int, narrow: Bool, short: Bool) -> some View {
         VStack(spacing: 0) {
             ConsoleFocusList(rows: rows, focus: focusIndex, showsCursor: zone == .content,
-                             cursorSpace: cursorSpace, palette: palette) { index in
+                             cursorSpace: cursorSpace, palette: palette, rowHeight: short ? 44 : 50, narrow: narrow) { index in
                 tapRow(index)
             }
             // A fresh list per category, so each one starts scrolled to the top.
@@ -301,13 +302,13 @@ struct ConsoleSettingsView: View {
             Rectangle()
                 .fill(palette.separator)
                 .frame(height: 1)
-            descriptionStrip(rows: rows, focus: focusIndex)
+            descriptionStrip(rows: rows, focus: focusIndex, short: short)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// The focused row's explanation (replaces the original InfoButton alerts).
-    private func descriptionStrip(rows: [ConsoleRow], focus focusIndex: Int) -> some View {
+    private func descriptionStrip(rows: [ConsoleRow], focus focusIndex: Int, short: Bool) -> some View {
         let text: String
         if zone == .rail {
             text = activeCategory.title + " \u{2014} " + activeCategory.summary
@@ -317,12 +318,13 @@ struct ConsoleSettingsView: View {
             text = ""
         }
         return Text(text)
-            .font(.system(size: 14, weight: .regular))
+            .font(.system(size: 12, weight: .regular))
             .foregroundStyle(palette.secondaryInk)
-            .lineLimit(2)
+            .lineLimit(short ? 1 : 2)
             .truncationMode(.tail)
-            .frame(maxWidth: .infinity, minHeight: 46, maxHeight: 46, alignment: .leading)
-            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: short ? 26 : 36)
+            .padding(.horizontal, 14)
             .animation(nil, value: text)
             .accessibilityHidden(text.isEmpty)
     }
@@ -360,9 +362,8 @@ struct ConsoleSettingsView: View {
     private func sheetContent(_ item: ConsoleSettingsSheet) -> some View {
         switch item {
         case .mapping(let controllerId, let playerIndex):
-            // No listener here: the mapping screen captures controller buttons itself.
             if let controller = controllerManager.controllerAndIndexForString(controllerId)?.0 {
-                ControllerMappingView(controller: controller, playerIndex: playerIndex)
+                ControllerMappingView(controller: controller, playerIndex: playerIndex, consoleClose: { sheet = nil })
                     .environmentObject(ryujinxController)
             } else {
                 missingControllerSheet
@@ -370,21 +371,15 @@ struct ConsoleSettingsView: View {
         case .keyboard:
             KeyboardConfigView()
                 .environmentObject(ryujinxController)
-                .menuNavigation { event in
-                    if case .cancel = event { sheet = nil }
-                }
+                .consoleSheetBack { sheet = nil }
         case .appIcon:
             AppIconSwitcherView()
                 .environmentObject(ryujinxController)
-                .menuNavigation { event in
-                    if case .cancel = event { sheet = nil }
-                }
+                .consoleSheetBack { sheet = nil }
         case .memoryTest:
             RamLimitTestView()
                 .environmentObject(ryujinxController)
-                .menuNavigation { event in
-                    if case .cancel = event { sheet = nil }
-                }
+                .consoleSheetBack { sheet = nil }
         }
     }
 
@@ -406,9 +401,7 @@ struct ConsoleSettingsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.background.ignoresSafeArea())
-        .menuNavigation { event in
-            if case .cancel = event { sheet = nil }
-        }
+        .consoleSheetBack { sheet = nil }
     }
 
     // MARK: Controller and touch input

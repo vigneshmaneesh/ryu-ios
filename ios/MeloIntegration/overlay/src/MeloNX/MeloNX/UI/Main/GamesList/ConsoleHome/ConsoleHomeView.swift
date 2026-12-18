@@ -163,7 +163,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         .sensoryFeedback(.impact(weight: .medium), trigger: launchTick)
         .onChange(of: cursorSignature) { _, _ in ConsoleSounds.tick(enabled: menuSounds) }
         .onChange(of: panelFocus) { _, _ in ConsoleSounds.tick(enabled: menuSounds) }
-        .menuNavigation(isActive: isActive) { navigate($0) }
+        .consoleInputHost(homeActive: isActive) { navigate($0) }
         .onAppear {
             loadProfile()
             launchingKey = nil
@@ -1168,7 +1168,7 @@ private struct ConsoleLibraryView: View {
                 .onChange(of: geo.size) { _, size in columns = Self.columns(for: size) }
             }
         }
-        .menuNavigation { event in handle(event) }
+        .consoleNavigation { event in handle(event) }
         .sensoryFeedback(.selection, trigger: focus)
         .sensoryFeedback(.impact(weight: .light), trigger: edgeBump)
         .onChange(of: focus) { _, _ in ConsoleSounds.tick(enabled: ConsoleSounds.isEnabled) }
@@ -1303,7 +1303,7 @@ struct ConsolePanelView: View {
             .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
             .padding(24)
         }
-        .menuNavigation { event in
+        .consoleNavigation(panel: true) { event in
             guard !ConsoleUIKit.isPresenting else { return }
             switch event {
             case .up: withAnimation(cursorSpring) { focus = max(0, focus - 1) }

@@ -90,7 +90,7 @@ struct ConsoleProfilesView: View {
         .sensoryFeedback(.selection, trigger: cursorMoves)
         .sensoryFeedback(.impact(weight: .light), trigger: bumpCount)
         .onChange(of: cursorMoves) { _, _ in ConsoleSounds.tick(enabled: ConsoleSounds.isEnabled) }
-        .menuNavigation(isActive: listening) { event in handle(event) }
+        .consoleNavigation(isActive: listening) { event in handle(event) }
         .onChange(of: nameFieldFocused) { _, focused in
             // The text field held the first responder; give controller input back to the app.
             if !focused { MainViewController.reclaimControllerInput() }

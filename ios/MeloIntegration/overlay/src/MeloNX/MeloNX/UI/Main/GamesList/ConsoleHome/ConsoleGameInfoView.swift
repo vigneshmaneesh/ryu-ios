@@ -90,7 +90,7 @@ struct ConsoleGameInfoView: View {
                     .padding(.bottom, 62).allowsHitTesting(false)
             }
         }
-        .menuNavigation { navigate($0) }
+        .consoleNavigation { navigate($0) }
         .sensoryFeedback(.selection, trigger: focus)
         .sensoryFeedback(.impact(weight: .light), trigger: edge)
         .onChange(of: focus) { _, _ in ConsoleSounds.tick(enabled: ConsoleSounds.isEnabled) }

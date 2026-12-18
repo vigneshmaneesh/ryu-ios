@@ -36,7 +36,8 @@ enum ConsoleMotion {
 /// UIKit alerts and pickers are invisible to SwiftUI; controller presses must not act behind them.
 enum ConsoleUIKit {
     static var isPresenting: Bool {
-        MainViewController.current?.presentedViewController != nil
+        guard let presented = MainViewController.current?.presentedViewController else { return false }
+        return presented.isBeingPresented || presented.isBeingDismissed || presented.viewIfLoaded?.window != nil
     }
 }
 
@@ -113,31 +114,32 @@ struct ConsoleTitleBar: View {
     let symbol: String
     let palette: ConsolePalette
     var trailing: String? = nil
+    var compact = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: compact ? 8 : 12) {
                 Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: compact ? 13 : 16, weight: .semibold))
                     .foregroundStyle(Color.white)
-                    .frame(width: 34, height: 34)
+                    .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
                     .background(Circle().fill(palette.title))
                 Text(title)
-                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .font(.system(size: compact ? 18 : 22, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 8)
                 if let trailing {
                     Text(trailing)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: compact ? 13 : 15, weight: .medium))
                         .foregroundStyle(palette.secondaryInk)
                         .lineLimit(1)
                 }
             }
             .foregroundStyle(palette.ink)
-            .padding(.horizontal, 28)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
+            .padding(.horizontal, compact ? 16 : 28)
+            .padding(.top, compact ? 7 : 14)
+            .padding(.bottom, compact ? 7 : 12)
             Rectangle()
                 .fill(palette.separator)
                 .frame(height: 1)
@@ -145,7 +147,7 @@ struct ConsoleTitleBar: View {
     }
 }
 
-/// Title bar + content + hint bar on the console background. Pages add their own `.menuNavigation`
+/// Title bar + content + hint bar. Each page publishes its controller destination
 /// and pass the same handler as `send`, so a tapped hint and a button press do the same thing.
 struct ConsolePageChrome<Content: View>: View {
     let title: String
@@ -155,9 +157,10 @@ struct ConsolePageChrome<Content: View>: View {
     let palette: ConsolePalette
     let send: (MenuNavigation) -> Void
     let content: Content
+    let compact: Bool
 
     init(title: String, symbol: String, trailing: String? = nil, hints: [ConsoleHintItem],
-         palette: ConsolePalette, send: @escaping (MenuNavigation) -> Void,
+         palette: ConsolePalette, compact: Bool = false, send: @escaping (MenuNavigation) -> Void,
          @ViewBuilder content: () -> Content) {
         self.title = title
         self.symbol = symbol
@@ -166,14 +169,15 @@ struct ConsolePageChrome<Content: View>: View {
         self.palette = palette
         self.send = send
         self.content = content()
+        self.compact = compact
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            ConsoleTitleBar(title: title, symbol: symbol, palette: palette, trailing: trailing)
+            ConsoleTitleBar(title: title, symbol: symbol, palette: palette, trailing: trailing, compact: compact)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            ConsoleHintBar(items: hints, palette: palette, send: send)
+            ConsoleHintBar(items: hints, palette: palette, size: compact ? 13 : 15, send: send)
         }
         .background(palette.background.ignoresSafeArea())
         .statusBarHidden(true)
@@ -218,7 +222,7 @@ struct ConsolePanelPresenter: View {
 }
 
 extension View {
-    /// Shows `request` as a console panel over this view. A page's own `.menuNavigation` must be
+    /// Shows a console panel over this view. The page's own controller destination must be
     /// inactive while a panel is up (include `request == nil` in its isActive).
     func consolePanel(_ request: Binding<ConsolePanelRequest?>, palette: ConsolePalette,
                       cursorSpring: Animation, reduceMotion: Bool) -> some View {
@@ -425,16 +429,18 @@ struct ConsoleRowCard: View {
     let cursorSpace: Namespace.ID
     let palette: ConsolePalette
     var height: CGFloat = 60
+    var dense = false
+    var narrow = false
     let onTap: () -> Void
 
     var body: some View {
         if case .header = row.kind {
             Text(row.title.uppercased())
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: dense ? 11 : 13, weight: .semibold))
                 .foregroundStyle(palette.secondaryInk)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 6)
-                .padding(.top, 14)
+                .padding(.top, dense ? 5 : 14)
                 .padding(.bottom, 2)
         } else {
             card
@@ -451,29 +457,39 @@ struct ConsoleRowCard: View {
         return nil
     }
 
+    private var stackValue: Bool {
+        guard narrow else { return false }
+        switch row.kind {
+        case .choice, .info, .slider: return true
+        case .link(let value, _): return value != nil
+        default: return false
+        }
+    }
+
     private var card: some View {
-        HStack(spacing: 14) {
-            if let symbol = row.symbol {
+        HStack(spacing: dense ? 8 : 14) {
+            if let symbol = row.symbol, !narrow {
                 Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: dense ? 14 : 17, weight: .semibold))
                     .foregroundStyle(palette.secondaryInk)
-                    .frame(width: 26)
+                    .frame(width: dense ? 18 : 26)
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: dense ? 3 : 8) {
                 Text(row.title)
-                    .font(.system(size: 17, weight: .medium, design: .rounded))
+                    .font(.system(size: dense ? 14 : 17, weight: .medium, design: .rounded))
                     .foregroundStyle(titleColor)
                     .lineLimit(2)
+                if stackValue { trailing }
                 if let slider = sliderValue {
                     ConsoleSliderTrack(value: slider.binding, range: slider.range, step: slider.step, palette: palette)
                         .allowsHitTesting(row.isEnabled)
                 }
             }
-            Spacer(minLength: 8)
-            trailing
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !stackValue { trailing }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, dense ? 12 : 16)
+        .padding(.vertical, dense ? 6 : 10)
         .frame(minHeight: height)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -496,22 +512,23 @@ struct ConsoleRowCard: View {
     private var trailing: some View {
         switch row.kind {
         case .toggle(let isOn):
-            ConsoleToggleKnob(isOn: isOn.wrappedValue, palette: palette)
+            ConsoleToggleKnob(isOn: isOn.wrappedValue, palette: palette, compact: dense)
         case .slider(let value, _, _, _, let format):
             Text(format(value.wrappedValue))
-                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .font(.system(size: dense ? 13 : 16, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(palette.title)
+                .fixedSize(horizontal: true, vertical: false)
         case .choice(let value, _, _):
             HStack(spacing: 6) {
                 Text(value)
                     .foregroundStyle(palette.title)
-                    .lineLimit(1)
+                    .lineLimit(dense ? 2 : 1)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.secondaryInk)
             }
-            .font(.system(size: 16, weight: .medium))
+            .font(.system(size: dense ? 13 : 16, weight: .medium))
         case .link(let value, _):
             HStack(spacing: 6) {
                 if let value {
@@ -523,12 +540,12 @@ struct ConsoleRowCard: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.secondaryInk)
             }
-            .font(.system(size: 16, weight: .medium))
+            .font(.system(size: dense ? 13 : 16, weight: .medium))
         case .info(let value):
             Text(value)
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: dense ? 13 : 16, weight: .medium))
                 .foregroundStyle(palette.secondaryInk)
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(narrow ? .leading : .trailing)
                 .lineLimit(3)
         case .button, .header:
             EmptyView()
@@ -540,11 +557,12 @@ struct ConsoleRowCard: View {
 struct ConsoleToggleKnob: View {
     let isOn: Bool
     let palette: ConsolePalette
+    var compact = false
 
     var body: some View {
         Capsule()
             .fill(isOn ? palette.title : palette.toggleOff)
-            .frame(width: 50, height: 30)
+            .frame(width: compact ? 40 : 50, height: compact ? 24 : 30)
             .overlay(alignment: isOn ? .trailing : .leading) {
                 Circle()
                     .fill(Color.white)
@@ -612,23 +630,24 @@ struct ConsoleFocusList: View {
     let showsCursor: Bool
     let cursorSpace: Namespace.ID
     let palette: ConsolePalette
-    var rowHeight: CGFloat = 60
+    var rowHeight: CGFloat = 50
+    var narrow = false
     let onTap: (Int) -> Void
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 8) {
+                VStack(spacing: 6) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         ConsoleRowCard(row: row, focused: showsCursor && index == focus, cursorSpace: cursorSpace,
-                                       palette: palette, height: rowHeight) {
+                                       palette: palette, height: rowHeight, dense: true, narrow: narrow) {
                             onTap(index)
                         }
                         .id(row.id)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+                .padding(.horizontal, narrow ? 10 : 14)
+                .padding(.vertical, 9)
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
             }
@@ -671,8 +690,8 @@ struct ConsoleRail: View {
                             .id(item.id)
                     }
                 }
-                .padding(.vertical, 12)
-                .padding(.horizontal, compact ? 6 : 12)
+                .padding(.vertical, 8)
+                .padding(.horizontal, compact ? 7 : 10)
             }
             .scrollBounceBehavior(.basedOnSize)
             .onChange(of: selection) { _, index in
@@ -683,24 +702,24 @@ struct ConsoleRail: View {
     }
 
     private func railRow(_ item: ConsoleRailItem, selected: Bool) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: compact ? 3 : 7) {
             Capsule()
                 .fill(selected ? palette.title : Color.clear)
                 .frame(width: 4, height: 24)
             Image(systemName: item.symbol)
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 24)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 20)
             if !compact {
                 Text(item.title)
-                    .font(.system(size: 17, weight: selected ? .semibold : .medium, design: .rounded))
+                    .font(.system(size: 14, weight: selected ? .semibold : .medium, design: .rounded))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
             Spacer(minLength: 0)
         }
         .foregroundStyle(selected ? palette.title : palette.ink)
-        .padding(.horizontal, 8)
-        .frame(height: 50)
+        .padding(.horizontal, compact ? 6 : 8)
+        .frame(height: 44)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(selected ? palette.surface : Color.clear)

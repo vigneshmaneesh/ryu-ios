@@ -13,6 +13,12 @@ import Foundation
 import GameController
 import UIKit
 
+/// Give the GCEventViewController an actual first-responder subview. The
+/// hosting controller can replace its SwiftUI focus views on every transition.
+final class ConsoleResponderView: UIView {
+    override var canBecomeFirstResponder: Bool { true }
+}
+
 extension MainViewController {
     /// The app's controller-capture view controller (set in viewDidLoad).
     static weak var current: MainViewController?
@@ -29,25 +35,21 @@ extension MainViewController {
         }
     }
 
-    /// Becomes first responder unless something inside the app already is, or the person is typing.
+    /// Do not interrupt editing, controller mapping, or a system picker.
     func claimControllerInputIfFree() {
         guard isViewLoaded, view.window?.isKeyWindow == true, presentedViewController == nil,
               UIApplication.shared.applicationState == .active else { return }
 
-        if let responder = UIResponder.ryuCurrentFirstResponder() {
-            if responder === self { return }
-            if let responderView = responder as? UIView, responderView.isDescendant(of: view) { return }
-            if let controller = responder as? UIViewController, controller.isViewLoaded,
-               controller.view.isDescendant(of: view) { return }
-            if responder is UITextInput { return }
-        }
-
-        becomeFirstResponder()
+        guard !controllerResponder.isFirstResponder,
+              !(UIResponder.ryuCurrentFirstResponder() is UITextInput) else { return }
+        if !controllerResponder.becomeFirstResponder() { becomeFirstResponder() }
     }
 
     /// Safety net: once a second, while nothing is presented over the app, make sure controller
     /// input still reaches it (covers UIKit alerts and anything else that steals focus).
     func startControllerFocusWatch() {
+        controllerResponder.accessibilityElementsHidden = true
+        view.insertSubview(controllerResponder, at: 0)
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             MainActor.assumeIsolated {

@@ -1,0 +1,144 @@
+import Combine
+import Foundation
+import GameController
+import Melo_Controller
+import SwiftUI
+import UIKit
+
+// One owner for the lifetime of the console home. A page publishes where a
+// press should go, without replacing the controller's valueChangedHandlers.
+private nonisolated struct ConsolePadTarget: Sendable {
+    let layer: Int
+    let send: @MainActor (MenuNavigation) -> Void
+}
+
+private nonisolated struct ConsolePadKey: PreferenceKey {
+    static let defaultValue: ConsolePadTarget? = nil
+
+    static func reduce(value: inout ConsolePadTarget?, nextValue: () -> ConsolePadTarget?) {
+        if let next = nextValue(), next.layer >= (value?.layer ?? -1) { value = next }
+    }
+}
+
+extension View {
+    func consoleNavigation(isActive: Bool = true, panel: Bool = false,
+                           _ send: @escaping @MainActor (MenuNavigation) -> Void) -> some View {
+        background {
+            if isActive {
+                Color.clear.preference(key: ConsolePadKey.self,
+                                       value: ConsolePadTarget(layer: panel ? 2 : 1, send: send))
+            }
+        }
+    }
+
+    func consoleInputHost(homeActive: Bool,
+                          _ home: @escaping @MainActor (MenuNavigation) -> Void) -> some View {
+        backgroundPreferenceValue(ConsolePadKey.self) { target in
+            ConsolePadHost(target: homeActive ? ConsolePadTarget(layer: 0, send: home) : target)
+        }
+    }
+
+    /// Read only B in a settings sheet. Never install button handlers over
+    /// the mapping editor's capture handlers, or listen during a remap.
+    func consoleSheetBack(_ close: @escaping @MainActor () -> Void) -> some View {
+        background {
+            ConsolePadHost(target: ConsolePadTarget(layer: 3) { event in
+                if event == .cancel { close() }
+            }, inSheet: true)
+        }
+    }
+}
+
+private struct ConsolePadHost: View {
+    let target: ConsolePadTarget?
+    var inSheet = false
+    @StateObject private var reader = ConsolePadReader()
+
+    private var acceptsInput: Bool {
+        if !inSheet { return !ConsoleUIKit.isPresenting }
+        guard let sheet = MainViewController.current?.presentedViewController else { return false }
+        return !sheet.isBeingDismissed && sheet.presentedViewController == nil
+    }
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onReceive(reader.frames) { _ in
+                guard let target, UIApplication.shared.applicationState == .active,
+                      case .stopped = RyujinxController.shared.isRunning,
+                      acceptsInput else {
+                    reader.suspend()
+                    return
+                }
+                if let command = reader.read(layer: target.layer) { target.send(command) }
+            }
+            .onDisappear { reader.suspend() }
+    }
+}
+
+@MainActor
+private final class ConsolePadReader: ObservableObject {
+    let frames = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
+    private var states: [ObjectIdentifier: ConsolePadState] = [:]
+    private var layer: Int?
+    private let standard = ControllerMapping.standard()
+    private let buttons: [(VirtualControllerButton, MenuNavigation)] = [
+        (.dPadUp, .up), (.dPadDown, .down), (.dPadLeft, .left), (.dPadRight, .right),
+        (.leftShoulder, .left), (.rightShoulder, .right),
+        (.A, .confirm), (.B, .cancel), (.start, .options), (.back, .options)
+    ]
+
+    func suspend() {
+        guard layer != nil else { return }
+        layer = nil
+        states.removeAll(keepingCapacity: true)
+    }
+
+    func read(layer current: Int) -> MenuNavigation? {
+        if layer != current {
+            states.removeAll(keepingCapacity: true)
+            layer = current
+            MainViewController.reclaimControllerInput()
+        }
+        let pads = GCController.controllers()
+        if states.count > pads.count {
+            states = states.filter { id, _ in pads.contains { ObjectIdentifier($0) == id } }
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        var event: MenuNavigation?
+        for pad in pads {
+            let profile: GCPhysicalInputProfile = pad.extendedGamepad ?? pad.physicalInputProfile
+            let mapping = ControllerMappingStore.shared.mappings[pad.vendorName ?? "Unknown"] ?? standard
+            let dpad = pad.extendedGamepad?.dpad ?? profile.dpads[GCInputDirectionPad]
+            let elements = profile.buttons
+            var pressed: UInt16 = 0
+            for (button, command) in buttons {
+                let input = mapping[button]
+                let element: GCControllerButtonInput?
+                switch input {
+                case .dpadUp: element = dpad?.up
+                case .dpadDown: element = dpad?.down
+                case .dpadLeft: element = dpad?.left
+                case .dpadRight: element = dpad?.right
+                default: element = input.gcButtonName.flatMap { elements[$0] }
+                }
+                guard let element else { continue }
+                let down = input.isTrigger ? element.value >= max(0.001, mapping.triggerThreshold) : element.isPressed
+                if down { pressed |= command.bit }
+            }
+            let stick: GCControllerDirectionPad?
+            switch mapping.leftStick.source {
+            case .left: stick = pad.extendedGamepad?.leftThumbstick ?? profile.dpads[GCInputLeftThumbstick]
+            case .right: stick = pad.extendedGamepad?.rightThumbstick ?? profile.dpads[GCInputRightThumbstick]
+            case .unbound: stick = nil
+            }
+            let axes = mapping.leftStick.apply(x: stick?.xAxis.value ?? 0, y: stick?.yAxis.value ?? 0)
+            let next = states[ObjectIdentifier(pad), default: ConsolePadState()]
+                .sample(buttons: pressed, x: axes.x, y: axes.y, now: now)
+            // Update all pads even when another controller already sent a command this frame.
+            if event == nil { event = next }
+        }
+        return event
+    }
+}

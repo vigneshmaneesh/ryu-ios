@@ -125,7 +125,8 @@ def apply_console_home(swift):
         super.viewDidLoad()
 
         controllerUserInteractionEnabled = false
-''', '''    override var canBecomeFirstResponder: Bool { true }
+''', '''    let controllerResponder = ConsoleResponderView(frame: .zero)
+    override var canBecomeFirstResponder: Bool { true }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -141,6 +142,49 @@ def apply_console_home(swift):
 ''')
     edit(swift + 'Core/Controllers/ControllerManager.swift', '        menuNavigator = navigator\n',
          '        menuNavigator = navigator\n        MainViewController.reclaimControllerInput()\n')
+    # Only console Settings opts into B to close. Keep the in-game editor unchanged
+    # and leave every button available while the mapping screen captures an input.
+    mapping = swift + 'UI/Main/Settings/Elements/Controller/ControllerMappingView.swift'
+    edit(mapping, '    init(controller: BaseController, playerIndex: Int) {',
+         '''    private let consoleClose: (@MainActor () -> Void)?
+
+    init(controller: BaseController, playerIndex: Int, consoleClose: (@MainActor () -> Void)? = nil) {
+        self.consoleClose = consoleClose''')
+    edit(mapping, '            .onAppear {\n                mapping = ControllerMappingStore.shared.mapping(for: controller)',
+         '''            .background {
+                if let consoleClose, listening == nil {
+                    Color.clear.consoleSheetBack(consoleClose)
+                }
+            }
+            .onAppear {
+                mapping = ControllerMappingStore.shared.mapping(for: controller)''')
+    # Files can also close by dragging the form sheet down. Complete that path
+    # once, even if the document picker calls its cancellation delegate too.
+    picker = swift + 'Common/FileImporter.swift'
+    edit(picker, 'NSObject, ObservableObject, UIDocumentPickerDelegate {',
+         'NSObject, ObservableObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {')
+    edit(picker, '            currentCompletion?(.failure(error))\n            return',
+         '            currentCompletion?(.failure(error))\n            cleanup()\n            return')
+    edit(picker, '            topViewController.present(documentPicker, animated: true)',
+         '''            guard documentPicker === self.currentDocumentPicker else { return }
+            topViewController.present(documentPicker, animated: true)
+            documentPicker.presentationController?.delegate = self
+            if documentPicker.presentingViewController == nil {
+                self.documentPickerWasCancelled(documentPicker)
+            }''')
+    edit(picker, '    private func cleanup() {\n',
+         '''    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard let picker = currentDocumentPicker, presentationController.presentedViewController === picker else { return }
+        documentPickerWasCancelled(picker)
+    }
+
+    private func cleanup() {
+        MainViewController.reclaimControllerInput()
+''')
+    for method in ['documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL])',
+                   'documentPickerWasCancelled(_ controller: UIDocumentPickerViewController)']:
+        signature = '    func ' + method + ' {\n'
+        edit(picker, signature, signature + '        guard controller === currentDocumentPicker else { return }\n')
     # A deleted game must leave the library at once, or its tile can still be started.
     # Only its entry is removed; a full rescan would stall the UI on large libraries.
     edit(games, '            try fileManager.removeItem(at: game.fileURL)\n',
@@ -148,7 +192,8 @@ def apply_console_home(swift):
          '            ryujinxController.games.removeAll { $0.fileURL == game.fileURL }\n')
     # The controller's + (menu/start) button opens a game's Options.
     menu = swift + 'Core/Controllers/Menu/'
-    edit(menu + 'MenuNavigator.swift', '    case confirm, cancel\n}', '    case confirm, cancel\n    case options\n}')
+    # ConsolePadState.swift owns the shared event enum and the testable button transitions.
+    edit(menu + 'MenuNavigator.swift', 'enum MenuNavigation {\n    case up, down, left, right\n    case confirm, cancel\n}', '')
     edit(menu + 'MenuNavigator.swift', '        .B: .cancel,\n', '        .B: .cancel,\n        .start: .options,\n        .back: .options,\n')
     edit(menu + 'MenuFocusScope.swift', 'case .confirm, .cancel: return', 'case .confirm, .cancel, .options: return')
     edit(menu + 'MenuFocusView.swift', '            onCancel?()\n',
@@ -444,7 +489,8 @@ def prepare(offline=False):
                       runtime_overhead='4 ms unsignalled input poll; cached input routing; 4 Hz HUD statistics observed only by the overlay; reused AVAudioPCMBuffers; released overlay/AirPlay/callback observers',
                       live_render_settings='in-game render scale and upscaler applied between guest frames; optional save to the game or global settings',
                       console_home='console home, inline global and per-game Settings, Profiles, Game Info, View More, loading screen and HUD; Settings > Interface > Console Home restores the original tabs',
-                      controller_focus='restore game controller input after sheets, file pickers, keyboard dismissal and app activation',
+                      controller_focus='one console input reader with live mapped controller state, modal suspension, release gating and a first responder subview',
+                      console_settings_layout='compact phone settings rows, category rail, adaptive values and description strip',
                       mip_chain_downscale='sub-native rendering keeps mipmapped texture storage and its views at native size',
                       guest_ram='stock MeloNX allocation flags; startup rollback and error details',
                       ram_donor='stock MeloNXRamDonor.appex, com.stossy11.MeloNX.RamDonor',
