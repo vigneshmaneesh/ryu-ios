@@ -1,0 +1,719 @@
+//
+//  ConsoleDesign.swift
+//  MeloNX
+//
+//  Shared pieces for console-style pages (Settings, Profiles, Game Info, …) so every screen has
+//  the same calm surfaces, one glowing cursor, a title bar and a bottom button-hint bar.
+//  Pages are drawn inside the app's own view hierarchy, never as UIKit sheets, so controller
+//  input keeps working (see ControllerFocus.swift).
+//
+//  Controller model used by every page: up/down moves, A confirms, B goes back, + opens options,
+//  left/right adjusts sliders and choices. Hints in the bottom bar are also touch buttons and send
+//  the same events, so touch and controller always behave the same way.
+//
+
+import SwiftUI
+import UIKit
+
+// MARK: - Motion
+
+enum ConsoleMotion {
+    /// The cursor's quick, lightly damped glide (same as the home screen).
+    static func cursor(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.22, dampingFraction: 0.88)
+    }
+
+    /// Pages sliding in over the home.
+    static func page(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.32, dampingFraction: 0.9)
+    }
+
+    static func pageTransition(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97))
+    }
+}
+
+/// UIKit alerts and pickers are invisible to SwiftUI; controller presses must not act behind them.
+enum ConsoleUIKit {
+    static var isPresenting: Bool {
+        MainViewController.current?.presentedViewController != nil
+    }
+}
+
+// MARK: - Hint bar and title bar
+
+/// One button hint, e.g. "B Back". Tapping it sends the same event the controller button would.
+struct ConsoleHintItem: Identifiable {
+    let symbol: String
+    let title: String
+    let event: MenuNavigation
+
+    var id: String { symbol + "|" + title }
+
+    init(symbol: String, title: String, event: MenuNavigation) {
+        self.symbol = symbol
+        self.title = title
+        self.event = event
+    }
+
+    static func back(_ title: String = "Back") -> ConsoleHintItem {
+        ConsoleHintItem(symbol: "b.circle.fill", title: title, event: .cancel)
+    }
+
+    static func ok(_ title: String = "OK") -> ConsoleHintItem {
+        ConsoleHintItem(symbol: "a.circle.fill", title: title, event: .confirm)
+    }
+
+    static func options(_ title: String = "Options") -> ConsoleHintItem {
+        ConsoleHintItem(symbol: "plus.circle.fill", title: title, event: .options)
+    }
+
+    static func adjust(_ title: String = "Adjust") -> ConsoleHintItem {
+        ConsoleHintItem(symbol: "arrow.left.and.right.circle.fill", title: title, event: .right)
+    }
+}
+
+/// A hairline rule with the hints right-aligned, A furthest right (list them B, +, A).
+struct ConsoleHintBar: View {
+    let items: [ConsoleHintItem]
+    let palette: ConsolePalette
+    var size: CGFloat = 15
+    let send: (MenuNavigation) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(palette.separator)
+                .frame(height: 1)
+            HStack(spacing: 14) {
+                Spacer(minLength: 0)
+                ForEach(items) { item in
+                    Button {
+                        send(item.event)
+                    } label: {
+                        ConsoleHint(symbol: item.symbol, text: item.title, size: size)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .foregroundStyle(palette.ink)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+/// Symbol in a filled circle, the page title, an optional trailing note, and a hairline below.
+struct ConsoleTitleBar: View {
+    let title: String
+    let symbol: String
+    let palette: ConsolePalette
+    var trailing: String? = nil
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(palette.title))
+                Text(title)
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 8)
+                if let trailing {
+                    Text(trailing)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(palette.secondaryInk)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(palette.ink)
+            .padding(.horizontal, 28)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+            Rectangle()
+                .fill(palette.separator)
+                .frame(height: 1)
+        }
+    }
+}
+
+/// Title bar + content + hint bar on the console background. Pages add their own `.menuNavigation`
+/// and pass the same handler as `send`, so a tapped hint and a button press do the same thing.
+struct ConsolePageChrome<Content: View>: View {
+    let title: String
+    let symbol: String
+    var trailing: String? = nil
+    let hints: [ConsoleHintItem]
+    let palette: ConsolePalette
+    let send: (MenuNavigation) -> Void
+    let content: Content
+
+    init(title: String, symbol: String, trailing: String? = nil, hints: [ConsoleHintItem],
+         palette: ConsolePalette, send: @escaping (MenuNavigation) -> Void,
+         @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.symbol = symbol
+        self.trailing = trailing
+        self.hints = hints
+        self.palette = palette
+        self.send = send
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ConsoleTitleBar(title: title, symbol: symbol, palette: palette, trailing: trailing)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ConsoleHintBar(items: hints, palette: palette, send: send)
+        }
+        .background(palette.background.ignoresSafeArea())
+        .statusBarHidden(true)
+    }
+}
+
+// MARK: - Option panels
+
+/// A request to show a ConsolePanelView (an option list or a confirmation) over a page.
+struct ConsolePanelRequest: Identifiable {
+    let id = UUID()
+    let title: String
+    var subtitle: String? = nil
+    let actions: [ConsoleAction]
+    var initialFocus: Int = 0
+}
+
+/// Owns the panel's cursor so a request only has to say where it starts.
+struct ConsolePanelPresenter: View {
+    let request: ConsolePanelRequest
+    let palette: ConsolePalette
+    let cursorSpring: Animation
+    let close: () -> Void
+
+    @State private var focus: Int
+
+    init(request: ConsolePanelRequest, palette: ConsolePalette, cursorSpring: Animation, close: @escaping () -> Void) {
+        self.request = request
+        self.palette = palette
+        self.cursorSpring = cursorSpring
+        self.close = close
+        let start = request.actions.indices.contains(request.initialFocus) ? request.initialFocus : 0
+        _focus = State(initialValue: start)
+    }
+
+    var body: some View {
+        ConsolePanelView(title: request.title, subtitle: request.subtitle, actions: request.actions,
+                         focus: $focus, palette: palette, cursorSpring: cursorSpring, close: close)
+            .sensoryFeedback(.selection, trigger: focus)
+            .onChange(of: focus) { _, _ in ConsoleSounds.tick(enabled: ConsoleSounds.isEnabled) }
+    }
+}
+
+extension View {
+    /// Shows `request` as a console panel over this view. A page's own `.menuNavigation` must be
+    /// inactive while a panel is up (include `request == nil` in its isActive).
+    func consolePanel(_ request: Binding<ConsolePanelRequest?>, palette: ConsolePalette,
+                      cursorSpring: Animation, reduceMotion: Bool) -> some View {
+        overlay {
+            if let current = request.wrappedValue {
+                ConsolePanelPresenter(request: current, palette: palette, cursorSpring: cursorSpring) {
+                    withAnimation(.easeOut(duration: 0.15)) { request.wrappedValue = nil }
+                }
+                .id(current.id)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
+    }
+}
+
+// MARK: - Rows
+
+/// One settings-style row. Pages build arrays of these from existing bindings; ConsoleRowCard
+/// draws them and ConsoleFocus moves the cursor over them.
+struct ConsoleRow: Identifiable {
+    enum Kind {
+        case toggle(Binding<Bool>)
+        /// `padStep` is the controller's left/right step (coarser than the touch `step`).
+        case slider(value: Binding<Double>, range: ClosedRange<Double>, step: Double, padStep: Double,
+                    format: (Double) -> String)
+        /// `cycle` moves the value by ±1 and returns false at an end; `open` shows the full option panel.
+        case choice(value: String, cycle: ((Int) -> Bool)?, open: () -> Void)
+        case link(value: String?, open: () -> Void)
+        case button(destructive: Bool, run: () -> Void)
+        case info(value: String)
+        case header
+    }
+
+    let id: String
+    let title: String
+    var symbol: String? = nil
+    /// Longer explanation shown under the list while the cursor is on the row.
+    var detail: String? = nil
+    var isEnabled: Bool = true
+    let kind: Kind
+
+    var isFocusable: Bool {
+        if case .header = kind { return false }
+        return true
+    }
+
+    /// Whether left/right change this row's value (otherwise left returns to the category rail).
+    var isAdjustable: Bool {
+        switch kind {
+        case .slider: return isEnabled
+        case .choice(_, let cycle, _): return isEnabled && cycle != nil
+        default: return false
+        }
+    }
+
+    /// A on the row. Returns false when nothing happened (disabled or read-only), so the page can bump.
+    @discardableResult
+    func activate() -> Bool {
+        guard isEnabled else { return false }
+        switch kind {
+        case .toggle(let isOn):
+            isOn.wrappedValue.toggle()
+            return true
+        case .choice(_, _, let open):
+            open()
+            return true
+        case .link(_, let open):
+            open()
+            return true
+        case .button(_, let run):
+            run()
+            return true
+        case .slider, .info, .header:
+            return false
+        }
+    }
+
+    /// Left (-1) or right (+1). Returns false at a limit so the page can bump.
+    @discardableResult
+    func adjust(_ direction: Int) -> Bool {
+        guard isEnabled else { return false }
+        switch kind {
+        case .slider(let value, let range, _, let padStep, _):
+            let next = min(max(value.wrappedValue + Double(direction) * padStep, range.lowerBound), range.upperBound)
+            guard next != value.wrappedValue else { return false }
+            value.wrappedValue = next
+            return true
+        case .choice(_, let cycle, _):
+            return cycle?(direction) ?? false
+        default:
+            return false
+        }
+    }
+
+    // MARK: Factories
+
+    static func toggle(_ id: String, _ title: String, symbol: String? = nil, isOn: Binding<Bool>,
+                       detail: String? = nil, enabled: Bool = true) -> ConsoleRow {
+        ConsoleRow(id: id, title: title, symbol: symbol, detail: detail, isEnabled: enabled, kind: .toggle(isOn))
+    }
+
+    /// Bridges the Float bindings used throughout MeloNX's settings.
+    static func slider(_ id: String, _ title: String, symbol: String? = nil, value: Binding<Float>,
+                       in range: ClosedRange<Float>, step: Float, padStep: Float,
+                       format: @escaping (Float) -> String, detail: String? = nil, enabled: Bool = true) -> ConsoleRow {
+        let double = Binding<Double>(
+            get: { Double(value.wrappedValue) },
+            set: { value.wrappedValue = Float($0) }
+        )
+        let doubleRange = Double(range.lowerBound)...Double(range.upperBound)
+        return ConsoleRow(id: id, title: title, symbol: symbol, detail: detail, isEnabled: enabled,
+                          kind: .slider(value: double, range: doubleRange, step: Double(step),
+                                        padStep: Double(padStep), format: { format(Float($0)) }))
+    }
+
+    /// A choice from a fixed list. Left/right step through it; A opens every option in a panel.
+    static func choice<Value: Hashable>(_ id: String, _ title: String, symbol: String? = nil,
+                                        selection: Binding<Value>, options: [(value: Value, label: String)],
+                                        detail: String? = nil, enabled: Bool = true,
+                                        present: @escaping (ConsolePanelRequest) -> Void,
+                                        didChange: (() -> Void)? = nil) -> ConsoleRow {
+        let current = options.firstIndex { $0.value == selection.wrappedValue }
+        let label = current.map { options[$0].label } ?? "—"
+        let cycle: (Int) -> Bool = { direction in
+            guard !options.isEmpty else { return false }
+            let index = options.firstIndex { $0.value == selection.wrappedValue } ?? 0
+            let next = index + direction
+            guard options.indices.contains(next) else { return false }
+            selection.wrappedValue = options[next].value
+            didChange?()
+            return true
+        }
+        let open: () -> Void = {
+            let actions = options.enumerated().map { index, option in
+                ConsoleAction(option.label, "circle", id: "\(id).\(index)",
+                              checked: option.value == selection.wrappedValue) {
+                    selection.wrappedValue = option.value
+                    didChange?()
+                }
+            }
+            present(ConsolePanelRequest(title: title, subtitle: detail, actions: actions, initialFocus: current ?? 0))
+        }
+        return ConsoleRow(id: id, title: title, symbol: symbol, detail: detail, isEnabled: enabled,
+                          kind: .choice(value: label, cycle: cycle, open: open))
+    }
+
+    static func link(_ id: String, _ title: String, symbol: String? = nil, value: String? = nil,
+                     detail: String? = nil, enabled: Bool = true, open: @escaping () -> Void) -> ConsoleRow {
+        ConsoleRow(id: id, title: title, symbol: symbol, detail: detail, isEnabled: enabled,
+                   kind: .link(value: value, open: open))
+    }
+
+    static func button(_ id: String, _ title: String, symbol: String? = nil, destructive: Bool = false,
+                       detail: String? = nil, enabled: Bool = true, run: @escaping () -> Void) -> ConsoleRow {
+        ConsoleRow(id: id, title: title, symbol: symbol, detail: detail, isEnabled: enabled,
+                   kind: .button(destructive: destructive, run: run))
+    }
+
+    static func info(_ id: String, _ title: String, value: String, symbol: String? = nil,
+                     detail: String? = nil) -> ConsoleRow {
+        ConsoleRow(id: id, title: title, symbol: symbol, detail: detail, kind: .info(value: value))
+    }
+
+    static func header(_ id: String, _ title: String) -> ConsoleRow {
+        ConsoleRow(id: id, title: title, kind: .header)
+    }
+}
+
+/// Cursor arithmetic over a row list (headers are skipped).
+enum ConsoleFocus {
+    static func first(in rows: [ConsoleRow]) -> Int {
+        rows.firstIndex { $0.isFocusable } ?? 0
+    }
+
+    /// The next focusable row in `direction`, or nil at an end.
+    static func step(from index: Int, by direction: Int, in rows: [ConsoleRow]) -> Int? {
+        var next = index + direction
+        while rows.indices.contains(next) {
+            if rows[next].isFocusable { return next }
+            next += direction
+        }
+        return nil
+    }
+
+    /// Keeps a saved index valid after rows appear or disappear.
+    static func clamp(_ index: Int, in rows: [ConsoleRow]) -> Int {
+        guard !rows.isEmpty else { return 0 }
+        let bounded = min(max(index, 0), rows.count - 1)
+        if rows[bounded].isFocusable { return bounded }
+        return step(from: bounded, by: 1, in: rows) ?? step(from: bounded, by: -1, in: rows) ?? 0
+    }
+}
+
+/// Which side of a rail page the cursor is on.
+enum ConsoleZone: Hashable {
+    case rail, content
+}
+
+// MARK: - Row drawing
+
+struct ConsoleRowCard: View {
+    let row: ConsoleRow
+    let focused: Bool
+    let cursorSpace: Namespace.ID
+    let palette: ConsolePalette
+    var height: CGFloat = 60
+    let onTap: () -> Void
+
+    var body: some View {
+        if case .header = row.kind {
+            Text(row.title.uppercased())
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.secondaryInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 6)
+                .padding(.top, 14)
+                .padding(.bottom, 2)
+        } else {
+            card
+        }
+    }
+
+    private var titleColor: Color {
+        if case .button(let destructive, _) = row.kind, destructive { return palette.destructive }
+        return palette.ink
+    }
+
+    private var sliderValue: (binding: Binding<Double>, range: ClosedRange<Double>, step: Double)? {
+        if case .slider(let value, let range, let step, _, _) = row.kind { return (value, range, step) }
+        return nil
+    }
+
+    private var card: some View {
+        HStack(spacing: 14) {
+            if let symbol = row.symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(palette.secondaryInk)
+                    .frame(width: 26)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(row.title)
+                    .font(.system(size: 17, weight: .medium, design: .rounded))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(2)
+                if let slider = sliderValue {
+                    ConsoleSliderTrack(value: slider.binding, range: slider.range, step: slider.step, palette: palette)
+                        .allowsHitTesting(row.isEnabled)
+                }
+            }
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(minHeight: height)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(focused ? palette.surfaceFocused : palette.surface)
+        )
+        .overlay {
+            if focused {
+                ConsoleSelectionRing(cornerRadius: 14, width: 3)
+                    .matchedGeometryEffect(id: "console-cursor", in: cursorSpace)
+            }
+        }
+        .opacity(row.isEnabled ? 1 : 0.45)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        switch row.kind {
+        case .toggle(let isOn):
+            ConsoleToggleKnob(isOn: isOn.wrappedValue, palette: palette)
+        case .slider(let value, _, _, _, let format):
+            Text(format(value.wrappedValue))
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(palette.title)
+        case .choice(let value, _, _):
+            HStack(spacing: 6) {
+                Text(value)
+                    .foregroundStyle(palette.title)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.secondaryInk)
+            }
+            .font(.system(size: 16, weight: .medium))
+        case .link(let value, _):
+            HStack(spacing: 6) {
+                if let value {
+                    Text(value)
+                        .foregroundStyle(palette.secondaryInk)
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.secondaryInk)
+            }
+            .font(.system(size: 16, weight: .medium))
+        case .info(let value):
+            Text(value)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(palette.secondaryInk)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(3)
+        case .button, .header:
+            EmptyView()
+        }
+    }
+}
+
+/// A console-style switch: the whole row card is the tap target, so this is drawing only.
+struct ConsoleToggleKnob: View {
+    let isOn: Bool
+    let palette: ConsolePalette
+
+    var body: some View {
+        Capsule()
+            .fill(isOn ? palette.title : palette.toggleOff)
+            .frame(width: 50, height: 30)
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle()
+                    .fill(Color.white)
+                    .padding(3)
+                    .shadow(color: .black.opacity(0.15), radius: 1, y: 1)
+            }
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isOn)
+            .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
+/// A slider track for touch (drag anywhere on it); the controller uses left/right instead.
+struct ConsoleSliderTrack: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let palette: ConsolePalette
+
+    private var fraction: Double {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 0 }
+        return min(max((value - range.lowerBound) / span, 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let knob: CGFloat = 22
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(palette.toggleOff.opacity(0.6))
+                    .frame(height: 6)
+                Capsule()
+                    .fill(palette.title)
+                    .frame(width: max(6, width * CGFloat(fraction)), height: 6)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: knob, height: knob)
+                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                    .offset(x: max(0, width - knob) * CGFloat(fraction))
+            }
+            .frame(height: 24)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        guard width > 0 else { return }
+                        let position = Double(min(max(gesture.location.x / width, 0), 1))
+                        let raw = range.lowerBound + position * (range.upperBound - range.lowerBound)
+                        let snapped = step > 0
+                            ? range.lowerBound + ((raw - range.lowerBound) / step).rounded() * step
+                            : raw
+                        value = min(max(snapped, range.lowerBound), range.upperBound)
+                    }
+            )
+        }
+        .frame(height: 24)
+    }
+}
+
+/// A scrolling column of row cards that keeps the focused row in view.
+struct ConsoleFocusList: View {
+    let rows: [ConsoleRow]
+    let focus: Int
+    let showsCursor: Bool
+    let cursorSpace: Namespace.ID
+    let palette: ConsolePalette
+    var rowHeight: CGFloat = 60
+    let onTap: (Int) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        ConsoleRowCard(row: row, focused: showsCursor && index == focus, cursorSpace: cursorSpace,
+                                       palette: palette, height: rowHeight) {
+                            onTap(index)
+                        }
+                        .id(row.id)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: focus) { _, index in
+                guard rows.indices.contains(index) else { return }
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(rows[index].id) }
+            }
+        }
+    }
+}
+
+// MARK: - Category rail
+
+struct ConsoleRailItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let symbol: String
+}
+
+/// The left category list of a settings-style page. The selected category has an accent bar and
+/// accent text; the cursor ring sits on it while the rail has focus.
+struct ConsoleRail: View {
+    let items: [ConsoleRailItem]
+    let selection: Int
+    let showsRing: Bool
+    let cursorSpace: Namespace.ID
+    let palette: ConsolePalette
+    /// Icons only (narrow portrait screens).
+    var compact: Bool = false
+    let onSelect: (Int) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        railRow(item, selected: index == selection)
+                            .onTapGesture { onSelect(index) }
+                            .id(item.id)
+                    }
+                }
+                .padding(.vertical, 12)
+                .padding(.horizontal, compact ? 6 : 12)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: selection) { _, index in
+                guard items.indices.contains(index) else { return }
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(items[index].id) }
+            }
+        }
+    }
+
+    private func railRow(_ item: ConsoleRailItem, selected: Bool) -> some View {
+        HStack(spacing: 10) {
+            Capsule()
+                .fill(selected ? palette.title : Color.clear)
+                .frame(width: 4, height: 24)
+            Image(systemName: item.symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 24)
+            if !compact {
+                Text(item.title)
+                    .font(.system(size: 17, weight: selected ? .semibold : .medium, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(selected ? palette.title : palette.ink)
+        .padding(.horizontal, 8)
+        .frame(height: 50)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(selected ? palette.surface : Color.clear)
+        )
+        .overlay {
+            if selected && showsRing {
+                ConsoleSelectionRing(cornerRadius: 12, width: 3)
+                    .matchedGeometryEffect(id: "console-cursor", in: cursorSpace)
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(item.title)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}

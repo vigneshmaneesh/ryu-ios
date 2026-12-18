@@ -115,7 +115,32 @@ def apply_console_home(swift):
          '            if ryujinxController.isJITEnabled && !nativeSettings.consoleHome(true).value {')
     # Every launch (home row, library grid, shortcuts, auto-resume) updates the most-recent-first row.
     edit(swift + 'Core/RyujinxController.swift', '    func startGame(_ game: GameInfo) {\n',
-         '    func startGame(_ game: GameInfo) {\n        ConsoleRecents.stamp(game)\n')
+         '    func startGame(_ game: GameInfo) {\n        ConsoleRecents.stamp(game)\n'
+         '        MainViewController.reclaimControllerInput()\n')
+    # Controller input only reaches the app while MainViewController (a GCEventViewController)
+    # holds the first responder; sheets and pickers take it and do not always give it back.
+    # See overlay ConsoleHome/ControllerFocus.swift.
+    app = swift + 'UI/MeloNXApp.swift'
+    edit(app, '''    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        controllerUserInteractionEnabled = false
+''', '''    override var canBecomeFirstResponder: Bool { true }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        MainViewController.reclaimControllerInput()
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        controllerUserInteractionEnabled = false
+        MainViewController.current = self
+        startControllerFocusWatch()
+''')
+    edit(swift + 'Core/Controllers/ControllerManager.swift', '        menuNavigator = navigator\n',
+         '        menuNavigator = navigator\n        MainViewController.reclaimControllerInput()\n')
     # A deleted game must leave the library at once, or its tile can still be started.
     # Only its entry is removed; a full rescan would stall the UI on large libraries.
     edit(games, '            try fileManager.removeItem(at: game.fileURL)\n',
@@ -418,7 +443,8 @@ def prepare(offline=False):
                       switch_vsync_frame_limit='optional 60 FPS compositor pacing while retaining Switch swap intervals; overlay counts composed frames when enabled',
                       runtime_overhead='4 ms unsignalled input poll; cached input routing; 4 Hz HUD statistics observed only by the overlay; reused AVAudioPCMBuffers; released overlay/AirPlay/callback observers',
                       live_render_settings='in-game render scale and upscaler applied between guest frames; optional save to the game or global settings',
-                      console_home='console-style home screen (game tile row, round-button dock, hint bar) replacing the Library/Settings tabs; Settings > Console Home restores them',
+                      console_home='console home, inline global and per-game Settings, Profiles, Game Info, View More, loading screen and HUD; Settings > Interface > Console Home restores the original tabs',
+                      controller_focus='restore game controller input after sheets, file pickers, keyboard dismissal and app activation',
                       mip_chain_downscale='sub-native rendering keeps mipmapped texture storage and its views at native size',
                       guest_ram='stock MeloNX allocation flags; startup rollback and error details',
                       ram_donor='stock MeloNXRamDonor.appex, com.stossy11.MeloNX.RamDonor',

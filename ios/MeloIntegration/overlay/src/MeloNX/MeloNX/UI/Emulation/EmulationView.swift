@@ -3,7 +3,8 @@
 //  MeloNX
 //
 //  Created by Stossy11 on 23/4/2026.
-//  iOS integration: keep the host menu above the gameplay layers.
+//  iOS integration: keep the host menu above the gameplay layers; console-style
+//  loading screen while Console Home is on.
 //
 
 import SwiftUI
@@ -63,9 +64,7 @@ struct EmulationView: View {
                     isMenuVisible = false
                 }
                 .overlay {
-                    if !statisticsHandler.started {
-                        LoadingOverlayView(game: game, showLogs: false)
-                    }
+                    loadingOverlay
                 }
                 // Keep the menu mounted so fading its button doesn't destroy an
                 // open native menu or controller settings sheet.
@@ -91,6 +90,28 @@ struct EmulationView: View {
                     }
                 }
         }
+    }
+
+    /// Console Home continues its launch fade on black with ConsoleLoadingView, which fades out on
+    /// the first frame; otherwise the classic overlay is shown exactly as before. Only one of the
+    /// two is mounted, so only one registers the shader/PTC progress callback.
+    @ViewBuilder
+    private var loadingOverlay: some View {
+        if usesConsoleLoading {
+            ZStack {
+                if !statisticsHandler.started {
+                    ConsoleLoadingView(game: game)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.3), value: statisticsHandler.started)
+        } else if !statisticsHandler.started {
+            LoadingOverlayView(game: game, showLogs: false)
+        }
+    }
+
+    private var usesConsoleLoading: Bool {
+        nativeSettingsManager.consoleHome(true).value
     }
 
     @MainActor

@@ -29,9 +29,9 @@ struct InGameConfigView: View {
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(.black.opacity(0.75), in: Circle())
+                .background(buttonFill, in: Circle())
                 .overlay {
-                    Circle().strokeBorder(.white.opacity(0.3), lineWidth: 1)
+                    Circle().strokeBorder(buttonStroke, lineWidth: 1)
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
@@ -46,6 +46,20 @@ struct InGameConfigView: View {
     }
     
     
+    /// Console Home only recolours the button (a calm dark grey and a softer rim); its size,
+    /// shape and position are unchanged.
+    private var consoleStyle: Bool {
+        nativeSettings.consoleHome(true).value
+    }
+
+    private var buttonFill: Color {
+        consoleStyle ? Color(white: 0.13).opacity(0.82) : Color.black.opacity(0.75)
+    }
+
+    private var buttonStroke: Color {
+        consoleStyle ? Color.white.opacity(0.18) : Color.white.opacity(0.3)
+    }
+
     @ViewBuilder
     private var menuButton: some View {
         Button {

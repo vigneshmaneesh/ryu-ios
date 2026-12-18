@@ -4,7 +4,8 @@
 //
 //  Created by Stossy11 on 21/12/2024.
 //  iOS integration: the memory poller and battery observer end with the
-//  overlay, and the overlay observes only its own statistics.
+//  overlay, and the overlay observes only its own statistics. Console Home
+//  draws it as a rounded card.
 //
 
 import SwiftUI
@@ -118,9 +119,30 @@ struct PerformanceOverlayView: View {
         }
     }
 
+    /// Console Home draws the HUD as a rounded card in SF Pro Rounded; every metric and
+    /// position option is unchanged.
+    private var consoleStyle: Bool {
+        nativeSettings.consoleHome(true).value
+    }
+
+    @ViewBuilder
+    private var styledContent: some View {
+        if consoleStyle {
+            content
+                .font(.system(.caption, design: .rounded).monospacedDigit())
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.black.opacity(0.55))
+                )
+        } else {
+            content
+                .background(Color.black.opacity(0.7))
+        }
+    }
+
     private var upscalerLabel: some View {
         Text("Upscaler: " + statistics.upscaler)
-            .font(.caption2)
+            .font(consoleStyle ? Font.system(.caption2, design: .rounded) : Font.caption2)
             .foregroundStyle(.white)
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
@@ -128,8 +150,7 @@ struct PerformanceOverlayView: View {
     }
 
     var body: some View {
-        content
-            .background(Color.black.opacity(0.7))
+        styledContent
             .onAppear {
                 memorymonitor.start()
                 UIDevice.current.isBatteryMonitoringEnabled = true
