@@ -624,7 +624,7 @@ struct ConsoleSettingsView: View {
 
         rows.append(.header("graphics.filtering.header", "Filtering"))
         rows.append(.slider("graphics.anisotropy", "Max Anisotropic Filtering", symbol: "square.stack.3d.down.right",
-                            value: config.maxAnisotropy, in: 0...16, step: 0.1, padStep: 1,
+                            value: config.maxAnisotropy, in: -1...16, step: 0.1, padStep: 1,
                             format: { value in ConsoleSettingsView.anisotropyText(value) },
                             detail: "Adjust the internal anisotropic filtering. Higher values improve texture quality at angles. Auto lets the game decide."))
 
@@ -985,7 +985,7 @@ struct ConsoleSettingsView: View {
         rows.append(.toggle("interface.consolehome", "Console Home", symbol: "square.grid.3x1.below.line.grid.1x2",
                             isOn: native.consoleHome(true).projectedValue,
                             detail: "Shows your games as a console-style home screen: a row of game tiles with a button dock below. Turn off for the classic Library and Settings tabs."))
-        rows.append(.toggle("interface.homesounds", "Home Menu Sounds", symbol: "speaker.wave.2.fill",
+        rows.append(.toggle("interface.homesounds", "Menu Sounds", symbol: "speaker.wave.2.fill",
                             isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true },
                                           set: { UserDefaults.standard.set($0, forKey: "consoleHomeSounds") }),
                             detail: "Plays a short tick when the cursor moves on the console home. Follows the silent switch."))

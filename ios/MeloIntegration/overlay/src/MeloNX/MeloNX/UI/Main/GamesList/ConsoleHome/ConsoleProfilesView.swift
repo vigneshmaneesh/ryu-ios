@@ -47,6 +47,7 @@ struct ConsoleProfilesView: View {
     // Icon grid
     @State private var firmwareIcons: [Avatar] = []
     @State private var iconsLoaded = false
+    private static var iconCache: (version: String, icons: [Avatar])?
     @State private var avatarZone: ConsoleProfilesAvatarZone = .grid
     @State private var iconFocus = 0
     @State private var swatchFocus = 0
@@ -768,8 +769,21 @@ struct ConsoleProfilesView: View {
 
     private func loadIconsIfNeeded() {
         guard !iconsLoaded else { return }
-        firmwareIcons = Ryujinx.getFirmwareIcons()
         iconsLoaded = true
+        // Without firmware there are no icons to read; the grid shows its install-firmware message.
+        let controller = RyujinxController.shared
+        guard controller.firmwareInstalled else {
+            firmwareIcons = []
+            return
+        }
+        // Decoding the full icon set is slow, so it is kept for the app session per firmware version.
+        if let cached = Self.iconCache, cached.version == controller.firmwareVersion {
+            firmwareIcons = cached.icons
+            return
+        }
+        let icons = Ryujinx.getFirmwareIcons()
+        firmwareIcons = icons
+        if !icons.isEmpty { Self.iconCache = (controller.firmwareVersion, icons) }
     }
 
     /// AvatarGridView's composition: the firmware icon drawn over the chosen background colour.

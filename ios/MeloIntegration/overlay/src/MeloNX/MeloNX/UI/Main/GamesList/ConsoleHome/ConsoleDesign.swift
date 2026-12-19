@@ -306,6 +306,10 @@ struct ConsoleRow: Identifiable {
         guard isEnabled else { return false }
         switch kind {
         case .slider(let value, let range, _, let padStep, _):
+            // A value saved outside the range (e.g. a wider limit that was later turned off) only
+            // moves back towards it, never jumps to the far bound.
+            if value.wrappedValue < range.lowerBound && direction < 0 { return false }
+            if value.wrappedValue > range.upperBound && direction > 0 { return false }
             let next = min(max(value.wrappedValue + Double(direction) * padStep, range.lowerBound), range.upperBound)
             guard next != value.wrappedValue else { return false }
             value.wrappedValue = next
@@ -423,6 +427,23 @@ enum ConsoleZone: Hashable {
 
 // MARK: - Row drawing
 
+/// VoiceOver swipe up/down steps sliders and choices the same way the D-pad does.
+private struct ConsoleRowAccessibilityAdjust: ViewModifier {
+    let row: ConsoleRow
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if row.isAdjustable {
+            content.accessibilityAdjustableAction { direction in
+                let step = direction == .increment ? 1 : (direction == .decrement ? -1 : 0)
+                if step != 0 { row.adjust(step) }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 struct ConsoleRowCard: View {
     let row: ConsoleRow
     let focused: Bool
@@ -506,6 +527,7 @@ struct ConsoleRowCard: View {
         .onTapGesture(perform: onTap)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .modifier(ConsoleRowAccessibilityAdjust(row: row))
     }
 
     @ViewBuilder

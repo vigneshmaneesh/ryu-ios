@@ -554,7 +554,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case .options(let game):
             return [game.developer, game.version].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
         case .confirmDelete:
-            return "The game file is removed from the MeloNX folder. Saves are kept."
+            return "The game file is deleted from its folder, including linked folders. Saves are kept."
         case .confirmClearShaders:
             return "Shaders are rebuilt the next time the game runs, which can stutter at first."
         case .system:

@@ -115,8 +115,12 @@ def apply_console_home(swift):
          '            if ryujinxController.isJITEnabled && !nativeSettings.consoleHome(true).value {')
     # Every launch (home row, library grid, shortcuts, auto-resume) updates the most-recent-first row.
     edit(swift + 'Core/RyujinxController.swift', '    func startGame(_ game: GameInfo) {\n',
-         '    func startGame(_ game: GameInfo) {\n        ConsoleRecents.stamp(game)\n'
-         '        MainViewController.reclaimControllerInput()\n')
+         '    func startGame(_ game: GameInfo) {\n        MainViewController.reclaimControllerInput()\n')
+    # Stamp only launches that are accepted, so a refused second start is not recorded as played.
+    edit(swift + 'Core/RyujinxController.swift',
+         '        guard !emulationThreadActive, !isRunning.hasStarted() else { return }\n',
+         '        guard !emulationThreadActive, !isRunning.hasStarted() else { return }\n'
+         '        ConsoleRecents.stamp(game)\n')
     # Controller input only reaches the app while MainViewController (a GCEventViewController)
     # holds the first responder; sheets and pickers take it and do not always give it back.
     # See overlay ConsoleHome/ControllerFocus.swift.
@@ -229,12 +233,61 @@ def apply_console_home(swift):
          '''                NativeToggleRow("Console Home", icon: "square.grid.3x1.below.line.grid.1x2",
                                 isOn: nativeSettingsManager.consoleHome(true).projectedValue,
                                 info: "Shows your games as a console-style home screen: a row of game tiles with a button dock below. Turn off for the classic Library and Settings tabs.")
-                NativeToggleRow("Home Menu Sounds", icon: "speaker.wave.2.fill",
+                NativeToggleRow("Menu Sounds", icon: "speaker.wave.2.fill",
                                 isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true },
                                               set: { UserDefaults.standard.set($0, forKey: "consoleHomeSounds") }),
                                 info: "Plays a short tick when the cursor moves on the console home. Follows the silent switch.")
 
                 Picker("Library View", selection:''')
+    # The add-on managers open from the console Options panel; B closes them like Settings' sheets.
+    for sheet in ['DLCManagerSheet', 'UpdateManagerSheet', 'ModsManagerSheet']:
+        edit(games, f'                {sheet}(game: game)\n',
+             f'                {sheet}(game: game)\n'
+             '                    .consoleSheetBack { activeSheet = nil }\n')
+    # Display text only: enum cases, raw values and saved keys stay the same.
+    edit(mapping, 'Section("Left Joy-Con")', 'Section("Left Buttons")')
+    edit(mapping, 'Section("Right Joy-Con")', 'Section("Right Buttons")')
+    models = swift + 'Core/Models/Options/NativeModels.swift'
+    for old, new in [('Pro Controller', 'Full Controller'), ('Joy-Con Pair', 'Controller Pair'),
+                     ('Joy-Con Left', 'Left Controller'), ('Joy-Con Right', 'Right Controller'),
+                     ('Poké Ball', 'Ball Controller')]:
+        edit(models, f'return String(localized: "{old}")', f'return String(localized: "{new}")')
+    # Firmware errors and first-run pages are shown in console mode too.
+    edit(swift + 'Core/Extensions/RyujinxController+Firmware.swift',
+         'dumped from a modded Nintendo Switch.")', 'dumped from your own modded console.")')
+    edit(swift + 'Core/Extensions/RyujinxController+Firmware.swift',
+         'Use a Zip or XCI dumped from a modded Nintendo Switch."', 'Use a Zip or XCI dumped from your own modded console."')
+    for page in ['FirmwareView', 'KeysView']:
+        edit(swift + f'UI/OnBoarding/Pages/{page}.swift',
+             'Required to be dumped from a Modded Nintendo Switch.', 'Must be dumped from your own modded console.')
+    # Firmware avatars: an exception escaping an UnmanagedCallersOnly export terminates the
+    # app (no firmware, missing keys or a damaged archive), and the native copies were never freed.
+    edit('src/Ryujinx.Library/Library.cs', '''        public static unsafe AvatarArray GetAvatars()
+        {
+            var avatars = AvatarLoader.LoadAvatars(_contentManager, _virtualFileSystem);
+''', '''        public static unsafe AvatarArray GetAvatars()
+        {
+            Dictionary<string, byte[]> avatars;
+            try
+            {
+                avatars = AvatarLoader.LoadAvatars(_contentManager, _virtualFileSystem);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning?.Print(LogClass.Application, $"Firmware avatars unavailable: {ex.Message}");
+                return new AvatarArray { Count = 0, Avatars = null };
+            }
+''')
+    bridge = swift + 'Core/Ryujinx.swift'
+    edit(bridge, '''        let avatarArray = self.avatars
+        let count = Int(avatarArray.Count)
+''', '''        let avatarArray = self.avatars
+        defer { free_avatars(avatarArray) }
+        let count = Int(avatarArray.Count)
+''')
+    edit(bridge, '@_silgen_name("get_avatars")\nfileprivate func get_avatars() -> AvatarArrayC\n',
+         '@_silgen_name("get_avatars")\nfileprivate func get_avatars() -> AvatarArrayC\n\n'
+         '@_silgen_name("free_avatars")\nfileprivate func free_avatars(_ avatars: AvatarArrayC)\n')
 
 def apply_ryubing_1411_backports():
     """Game-relevant fixes from Ryubing 1.4.11 that the 1.3.352 pin lacks. 1.4.11 moved HLE
@@ -508,6 +561,7 @@ def prepare(offline=False):
                       console_settings_layout='compact phone settings rows, category rail, adaptive values and description strip',
                       menu_buttons='A confirms and B goes back in console and classic menus, independently of gameplay remaps',
                       console_jit='console JIT launch page with provider-aware hints, manual retry, back and a passive AirPlay mirror',
+                      console_audit_fixes='firmware avatars cannot crash or leak; battery HUD toggle; anisotropy Auto reachable; VoiceOver slider steps; B closes add-on managers; neutral controller and firmware wording',
                       mip_chain_downscale='sub-native rendering keeps mipmapped texture storage and its views at native size',
                       guest_ram='stock MeloNX allocation flags; startup rollback and error details',
                       ram_donor='stock MeloNXRamDonor.appex, com.stossy11.MeloNX.RamDonor',

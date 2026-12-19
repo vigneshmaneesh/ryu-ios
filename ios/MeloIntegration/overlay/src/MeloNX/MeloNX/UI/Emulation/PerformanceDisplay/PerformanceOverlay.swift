@@ -95,7 +95,7 @@ struct PerformanceOverlayView: View {
 
     @ViewBuilder
     var overlayText: some View {
-        if nativeSettings.horizontalorvertical(false).bool {
+        if nativeSettings.showBatteryPercentage(false).bool {
             Text("Battery: \(batteryLevel)%")
                 .foregroundStyle(.white)
         }
