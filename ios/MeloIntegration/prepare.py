@@ -835,6 +835,7 @@ def prepare(offline=False):
     apply_photo_export(swift)
     apply_upscale_presets(swift)
     apply_mip_chain_downscale_guard()
+    apply_dyadic_render_scale()
     apply_moltenvk_texture_view_bounds()
     apply_metal_fx_recovery(swift)
     apply_fsr_presentation_orientation()
@@ -1218,6 +1219,27 @@ def apply_upscale_presets(swift):
     edit(swift + 'Core/Models/Options/NativeModels.swift',
          'case .fsr: return String(localized: "FSR")',
          'case .fsr: return String(localized: "FSR 1 (SDK 2.4 shaders)")')
+
+
+def apply_dyadic_render_scale():
+    # Scaled render targets are Ceiling(size * scale) texels wide, but viewports cover the exact
+    # size * scale. At scales such as 1/1.3, 1/1.5, 1/1.7, 1/3 or 1.1x the last column/row of an
+    # offscreen target is never drawn, and size queries round up. Tomodachi Life's half-width Mii
+    # face texture is mirrored about that edge column, which showed as a dark line down the middle
+    # of every face (also reported upstream as Ryubing/Issues#343). Snapping the scale to 1/16 makes
+    # size * scale exact for every target whose size is a multiple of 16. 1x, 0.5x, 0.75x, 2x, 3x
+    # and 4x are unchanged.
+    edit('src/Ryujinx.Graphics.Gpu/GraphicsConfig.cs',
+         '        public static float ResScale { get; set; } = 1f;',
+         '''        public static float ResScale
+        {
+            get => _resScale;
+            set => _resScale = float.IsFinite(value) && value > 0f
+                ? MathF.Max(1f / 16f, MathF.Round(value * 16f) / 16f)
+                : 1f;
+        }
+
+        private static float _resScale = 1f;''')
 
 
 def apply_mip_chain_downscale_guard():
@@ -1818,7 +1840,7 @@ def apply_live_render_settings(swift):
             SetScalingFilter();
 
             Logger.Info?.Print(LogClass.Gpu,
-                $"Live render settings: {request.RenderScale:0.###}x, {request.Filter}, MetalFX output {request.MetalFxUpscaleFactor:0.#}.");
+                $"Live render settings: {GraphicsConfig.ResScale:0.####}x (requested {request.RenderScale:0.###}x), {request.Filter}, MetalFX output {request.MetalFxUpscaleFactor:0.#}.");
         }''')
     # Apply on the GPU thread between guest frames, never mid-frame.
     edit(window, '''                    _pauseEvent.WaitOne();
