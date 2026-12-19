@@ -624,7 +624,7 @@ def prepare(offline=False):
                       console_settings_layout='compact phone settings rows, category rail, adaptive values and description strip',
                       menu_buttons='A confirms and B goes back in console and classic menus, independently of gameplay remaps',
                       console_jit='console JIT launch page with provider-aware hints, manual retry, back and a passive AirPlay mirror',
-                      console_home_layout='five-button dock, controller-selectable profile picture, balanced top and bottom margins, Appearance in place of Theme, About shows Ryu version and engine sources',
+                      console_home_layout='dock of Add Game, Controllers page, JIT (solid while active), System, Settings and Reload, controller-selectable profile picture, balanced top and bottom margins, Appearance in place of Theme, About shows Ryu version and engine sources',
                       ryu_version=RYU_APP_VERSION, ryubing_version=RYU_VERSION, ryubing_backports=RYU_BACKPORTS,
                       console_audit_fixes='firmware avatars cannot crash or leak; battery HUD toggle; anisotropy Auto reachable; VoiceOver slider steps; B closes add-on managers; neutral controller and firmware wording',
                       mip_chain_downscale='sub-native rendering keeps mipmapped texture storage and its views at native size',

@@ -59,6 +59,11 @@ struct ConsoleHomeView<GameMenu: View>: View {
     @State private var bumpDirection: CGFloat = 1
     @State private var launchTick = 0
     @AppStorage("consoleHomeSounds") private var menuSounds = true
+    /// Whether JIT is active for this app session; the JIT dock button is drawn filled while it is.
+    @State private var jitReady = false
+    /// The JIT button asked the enabler for JIT and the answer is not in yet.
+    @State private var jitRequestedHere = false
+    @Environment(\.scenePhase) private var scenePhase
 
     /// The cursor's quick, lightly damped glide between tiles and dock buttons.
     private var cursorSpring: Animation {
@@ -181,6 +186,59 @@ struct ConsoleHomeView<GameMenu: View>: View {
         .onChange(of: isActive) { _, active in
             if active { loadProfile() }
         }
+        // Re-checks when the home becomes active again, e.g. after returning from the JIT enabler.
+        .task(id: isActive && scenePhase == .active) { await watchJIT() }
+    }
+
+    // MARK: JIT
+
+    /// Polls until JIT becomes active, the same check the JIT launch page uses. Once active it stays active
+    /// for the rest of the app session, so the loop ends there.
+    private func watchJIT() async {
+        guard isActive, scenePhase == .active else { return }
+        var checks = 0
+        while !Task.isCancelled {
+            let ready = jitEnabled()
+            if ready != jitReady {
+                withAnimation(.easeInOut(duration: 0.25)) { jitReady = ready }
+            }
+            if ready {
+                jitRequestedHere = false
+                return
+            }
+            // Count only checks made since the button asked, so a long-open home does not reset it at once.
+            checks = jitRequestedHere ? checks + 1 : 0
+            // Back from the enabler without JIT: forget the request, so the next game launch asks again
+            // by itself instead of waiting for Retry on the JIT page.
+            if jitRequestedHere && checks >= 5 {
+                jitRequestedHere = false
+                jitSessionState.activationFailed()
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private var jitProvider: JITProvider {
+        NativeSettingsManager.shared.jitProvider(JITProvider.stikdebug).value
+    }
+
+    private func enableJIT() {
+        guard !jitReady, jitEnabled() == false else {
+            withAnimation(.easeInOut(duration: 0.25)) { jitReady = true }
+            openPanel(.jit)
+            return
+        }
+        if jitProvider == .disabled {
+            openPanel(.jit)
+        } else {
+            jitRequestedHere = true
+            EnableJIT.enableJIT(jitProvider, explicitRetry: true)
+        }
+    }
+
+    private func dockTitle(_ item: ConsoleDockItem) -> String {
+        guard item == .jit else { return item.title }
+        return jitReady ? "JIT Active" : "Enable JIT"
     }
 
     // MARK: Pages
@@ -201,6 +259,8 @@ struct ConsoleHomeView<GameMenu: View>: View {
         switch page {
         case .settings:
             ConsoleSettingsView(scope: .global) { closePage() }
+        case .controllers:
+            ConsoleSettingsView(scope: .global, controllersOnly: true) { closePage() }
         case .gameSettings(let game):
             ConsoleSettingsView(scope: .game(game)) { closePage() }
         case .library:
@@ -392,12 +452,12 @@ struct ConsoleHomeView<GameMenu: View>: View {
                     perform(item)
                 } label: {
                     ConsoleDockButton(item: item, side: button, focused: focus == .dock(index),
+                                      filled: item.isFeatured || (item == .jit && jitReady),
                                       busy: item == .system && ryujinxController.firmwareInstallState.isInstalling,
                                       cursorSpace: cursorSpace, palette: palette)
                 }
                 .buttonStyle(ConsolePressStyle())
-                .disabled(item.needsGame && selectedGame == nil)
-                .accessibilityLabel(item.title)
+                .accessibilityLabel(dockTitle(item))
             }
         }
         .padding(.horizontal, button * 0.32)
@@ -424,7 +484,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
     private var focusedDockTitle: String? {
         guard case .dock(let index) = focus, ConsoleDockItem.allCases.indices.contains(index) else { return nil }
-        return ConsoleDockItem.allCases[index].title
+        return dockTitle(ConsoleDockItem.allCases[index])
     }
 
     // MARK: Hint bar
@@ -454,8 +514,11 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case .avatar:
             return [.back(), .ok("Profiles")]
         case .dock(let index):
-            let item = ConsoleDockItem.allCases[index]
-            return item.needsGame && selectedGame == nil ? [.back()] : [.back(), .ok("Open")]
+            switch ConsoleDockItem.allCases[index] {
+            case .addGame: return [.back(), .ok("Add")]
+            case .jit: return [.back(), .ok(jitReady ? "Details" : "Enable")]
+            default: return [.back(), .ok("Open")]
+            }
         case .tiles:
             if case .game = selectedItem { return [.options(), .ok("Start")] }
             if case .viewMore = selectedItem { return [.ok("View More")] }
@@ -507,8 +570,10 @@ struct ConsoleHomeView<GameMenu: View>: View {
         switch item {
         case .addGame:
             importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleAddingGame(result: $0) }
-        case .controllerLayout:
-            if let game = selectedGame { controllerEditor = game }
+        case .controllers:
+            openPage(.controllers)
+        case .jit:
+            enableJIT()
         case .system:
             openPanel(.system)
         case .settings:
@@ -558,6 +623,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case .confirmDelete(let game): "Delete \(game.titleName)?"
         case .confirmClearShaders(let game): "Clear \(game.titleName)'s shader cache?"
         case .system: ryujinxController.firmwareInstallState.isInstalling ? "Installing Firmware\u{2026}" : "System"
+        case .jit: jitReady ? "JIT Is Active" : "No JIT Enabler"
         }
     }
 
@@ -574,6 +640,10 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case .system:
             if ryujinxController.firmwareInstalled { return "Firmware \(ryujinxController.firmwareVersion)" }
             return "No firmware installed"
+        case .jit:
+            return jitReady
+                ? "Games start straight away without waiting for JIT. It stays active until the app is closed."
+                : "Choose a JIT enabler in Settings > System, or enable JIT manually, then return here."
         }
     }
 
@@ -612,6 +682,12 @@ struct ConsoleHomeView<GameMenu: View>: View {
                 ConsoleAction("Clear Shader Cache", "trash", destructive: true) {
                     ryujinxController.clearShaderCache(game)
                 },
+            ]
+        case .jit:
+            if jitReady { return [ConsoleAction("OK", "checkmark") {}] }
+            return [
+                ConsoleAction("Open Settings", "gearshape") { openPage(.settings) },
+                ConsoleAction("Close", "xmark") {},
             ]
         case .system:
             guard !ryujinxController.firmwareInstallState.isInstalling else {
@@ -669,8 +745,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case (.dock, .up), (.dock, .cancel):
             withAnimation(cursorSpring) { focus = .tiles }
         case (.dock(let index), .confirm):
-            let item = ConsoleDockItem.allCases[index]
-            if !(item.needsGame && selectedGame == nil) { perform(item) }
+            perform(ConsoleDockItem.allCases[index])
         default:
             break
         }
@@ -713,11 +788,13 @@ enum ConsolePanel {
     case confirmDelete(GameInfo)
     case confirmClearShaders(GameInfo)
     case system
+    case jit
 }
 
 /// Console pages that open over the home screen.
 enum ConsoleHomePage: Equatable {
     case settings
+    case controllers
     case library
     case profiles
     case gameInfo(GameInfo)
@@ -830,12 +907,13 @@ enum ConsoleSounds {
 }
 
 enum ConsoleDockItem: CaseIterable, Hashable {
-    case addGame, controllerLayout, system, settings, reload
+    case addGame, controllers, jit, system, settings, reload
 
     var title: String {
         switch self {
         case .addGame: "Add Game"
-        case .controllerLayout: "Controller Layout"
+        case .controllers: "Controllers"
+        case .jit: "JIT"
         case .system: "System"
         case .settings: "Settings"
         case .reload: "Reload Games"
@@ -845,7 +923,8 @@ enum ConsoleDockItem: CaseIterable, Hashable {
     var symbol: String {
         switch self {
         case .addGame: "plus"
-        case .controllerLayout: "formfitting.gamecontroller"
+        case .controllers: "gamecontroller.fill"
+        case .jit: "bolt.fill"
         case .system: "cpu.fill"
         case .settings: "gearshape.fill"
         case .reload: "arrow.clockwise"
@@ -855,7 +934,8 @@ enum ConsoleDockItem: CaseIterable, Hashable {
     var tint: Color {
         switch self {
         case .addGame: Color(red: 0.90, green: 0.12, blue: 0.16)
-        case .controllerLayout: Color(red: 0.55, green: 0.55, blue: 0.58)
+        case .controllers: Color(red: 0.55, green: 0.55, blue: 0.58)
+        case .jit: Color(red: 0.20, green: 0.70, blue: 0.36)
         case .system: Color(red: 0.12, green: 0.68, blue: 0.80)
         case .settings: Color(red: 0.50, green: 0.50, blue: 0.54)
         case .reload: Color(red: 0.50, green: 0.50, blue: 0.54)
@@ -864,8 +944,6 @@ enum ConsoleDockItem: CaseIterable, Hashable {
 
     /// The first button is drawn filled, like a console's featured service.
     var isFeatured: Bool { self == .addGame }
-
-    var needsGame: Bool { self == .controllerLayout }
 }
 
 /// Sizes derived from the available area, so the same layout works on iPhone and iPad in either orientation.
@@ -1092,6 +1170,8 @@ private struct ConsoleDockButton: View {
     let item: ConsoleDockItem
     let side: CGFloat
     let focused: Bool
+    /// Drawn in solid colour: the featured Add Game button, and JIT while it is active.
+    let filled: Bool
     let busy: Bool
     let cursorSpace: Namespace.ID
     let palette: ConsolePalette
@@ -1101,7 +1181,7 @@ private struct ConsoleDockButton: View {
     var body: some View {
         ZStack {
             Circle()
-                .fill(item.isFeatured ? item.tint : palette.button)
+                .fill(filled ? item.tint : palette.button)
                 .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
             if busy {
                 ProgressView()
@@ -1109,7 +1189,7 @@ private struct ConsoleDockButton: View {
             } else {
                 Image(systemName: item.symbol)
                     .font(.system(size: side * 0.4, weight: .semibold))
-                    .foregroundStyle(item.isFeatured ? Color.white : item.tint)
+                    .foregroundStyle(filled ? Color.white : item.tint)
             }
         }
         .frame(width: side, height: side)

@@ -129,6 +129,8 @@ fileprivate extension CardType {
 
 struct ConsoleSettingsView: View {
     let scope: ConsoleSettingsScope
+    /// The home dock's Controllers page: only the Controllers rows, without the category rail.
+    let controllersOnly: Bool
     let onClose: () -> Void
 
     @EnvironmentObject private var ryujinxController: RyujinxController
@@ -155,8 +157,9 @@ struct ConsoleSettingsView: View {
     @State private var adjustCounter = 0
     @Namespace private var cursorSpace
 
-    init(scope: ConsoleSettingsScope = .global, onClose: @escaping () -> Void) {
+    init(scope: ConsoleSettingsScope = .global, controllersOnly: Bool = false, onClose: @escaping () -> Void) {
         self.scope = scope
+        self.controllersOnly = controllersOnly && scope == .global
         self.onClose = onClose
         switch scope {
         case .global:
@@ -181,7 +184,8 @@ struct ConsoleSettingsView: View {
     private var isGlobal: Bool { game == nil }
 
     private var categories: [ConsoleSettingsCategory] {
-        isGlobal ? ConsoleSettingsCategory.globalOrder : ConsoleSettingsCategory.gameOrder
+        if controllersOnly { return [.controllers] }
+        return isGlobal ? ConsoleSettingsCategory.globalOrder : ConsoleSettingsCategory.gameOrder
     }
 
     private var activeCategory: ConsoleSettingsCategory {
@@ -195,8 +199,10 @@ struct ConsoleSettingsView: View {
         panel == nil && sheet == nil && !showingLayoutEditor && !importing
     }
 
-    private var pageTitle: String { game?.titleName ?? "Settings" }
-    private var pageSymbol: String { isGlobal ? "gearshape.fill" : "slider.horizontal.3" }
+    private var pageTitle: String { controllersOnly ? "Controllers" : (game?.titleName ?? "Settings") }
+    private var pageSymbol: String {
+        controllersOnly ? "gamecontroller.fill" : (isGlobal ? "gearshape.fill" : "slider.horizontal.3")
+    }
     private var pageTrailing: String? { isGlobal ? nil : "Game Settings" }
 
     /// Same as SettingsView.config / PerGameSettingsView.config.
@@ -271,14 +277,22 @@ struct ConsoleSettingsView: View {
         GeometryReader { geo in
             let compact = geo.size.width < 620
             let railWidth: CGFloat = compact ? 60 : min(max(geo.size.width * 0.24, 176), 250)
-            HStack(spacing: 0) {
-                rail(compact: compact)
-                    .frame(width: railWidth)
-                Rectangle()
-                    .fill(palette.separator)
-                    .frame(width: 1)
-                contentPane(rows: rows, focus: focusIndex, narrow: geo.size.width - railWidth < 385,
+            if controllersOnly {
+                // One category: a centred list reads better than a full-width one on wide screens.
+                contentPane(rows: rows, focus: focusIndex, narrow: geo.size.width < 385,
                             short: geo.size.height < 360)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
+            } else {
+                HStack(spacing: 0) {
+                    rail(compact: compact)
+                        .frame(width: railWidth)
+                    Rectangle()
+                        .fill(palette.separator)
+                        .frame(width: 1)
+                    contentPane(rows: rows, focus: focusIndex, narrow: geo.size.width - railWidth < 385,
+                                short: geo.size.height < 360)
+                }
             }
         }
     }
@@ -308,7 +322,7 @@ struct ConsoleSettingsView: View {
 
     private func hintItems(rows: [ConsoleRow], focus focusIndex: Int) -> [ConsoleHintItem] {
         guard zone == .content else { return [.back("Close"), .ok("OK")] }
-        var items: [ConsoleHintItem] = [.back("Back")]
+        var items: [ConsoleHintItem] = [.back(controllersOnly ? "Close" : "Back")]
         guard rows.indices.contains(focusIndex) else { return items }
         let row = rows[focusIndex]
         if row.isAdjustable {
@@ -433,7 +447,7 @@ struct ConsoleSettingsView: View {
 
     private func handleContent(_ event: MenuNavigation, rows: [ConsoleRow]) {
         guard !rows.isEmpty else {
-            withAnimation(cursorAnimation) { zone = .rail }
+            if controllersOnly { onClose() } else { withAnimation(cursorAnimation) { zone = .rail } }
             return
         }
         let current = ConsoleFocus.clamp(focus, in: rows)
@@ -446,6 +460,8 @@ struct ConsoleSettingsView: View {
         case .left:
             if row.isAdjustable {
                 adjust(row, by: -1)
+            } else if controllersOnly {
+                bump()
             } else {
                 withAnimation(cursorAnimation) { zone = .rail }
             }
@@ -458,7 +474,7 @@ struct ConsoleSettingsView: View {
         case .confirm:
             activate(row)
         case .cancel:
-            withAnimation(cursorAnimation) { zone = .rail }
+            if controllersOnly { onClose() } else { withAnimation(cursorAnimation) { zone = .rail } }
         case .options:
             showDetail(row)
         }
@@ -550,7 +566,7 @@ struct ConsoleSettingsView: View {
         case .game(let game):
             ryujinxController.loadPerGameConfig(game.titleId)
         }
-        zone = .rail
+        zone = controllersOnly ? .content : .rail
         focus = ConsoleFocus.first(in: currentRows)
     }
 
