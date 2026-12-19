@@ -42,6 +42,7 @@ struct ConsoleLoadingView: View {
                     layout(in: geo.size)
                 }
             }
+            .fontDesign(.rounded)
             .statusBarHidden(true)
             .onAppear(perform: start)
         }

@@ -34,6 +34,10 @@ enum ConsoleSound: String, CaseIterable {
     case error
     /// A game is starting.
     case launch
+    /// A system notification slid in (controller connected, firmware installed...).
+    case notify
+    /// The start-up animation's jingle.
+    case startup
 }
 
 enum ConsoleSounds {
@@ -150,6 +154,16 @@ private enum ConsoleSoundSynth {
             let buzz: [(Double, Double)] = [(1, 1), (3, 0.28), (5, 0.1)]
             return [Note(start: 0, length: 0.07, from: 349, gain: 0.34, partials: buzz),
                     Note(start: 0.095, length: 0.09, from: 330, gain: 0.34, partials: buzz)]
+        case .notify:
+            return [Note(start: 0, length: 0.09, from: 1319, gain: 0.26, partials: bell),
+                    Note(start: 0.075, length: 0.22, from: 1760, gain: 0.24, partials: bell)]
+        case .startup:
+            return [Note(start: 0, length: 0.16, from: 784, gain: 0.22, partials: bell),
+                    Note(start: 0.11, length: 0.16, from: 1047, gain: 0.22, partials: bell),
+                    Note(start: 0.22, length: 0.16, from: 1319, gain: 0.22, partials: bell),
+                    Note(start: 0.33, length: 0.14, from: 1175, gain: 0.20, partials: bell),
+                    Note(start: 0.44, length: 0.70, from: 1568, gain: 0.24, partials: bell),
+                    Note(start: 0.44, length: 0.70, from: 784, gain: 0.12, partials: bell)]
         case .launch:
             return [Note(start: 0, length: 0.12, from: 1047, gain: 0.26, partials: bell),
                     Note(start: 0.07, length: 0.12, from: 1319, gain: 0.26, partials: bell),

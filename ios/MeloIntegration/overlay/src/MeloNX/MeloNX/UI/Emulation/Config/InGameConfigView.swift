@@ -11,38 +11,58 @@ import Combine
 
 struct InGameConfigView: View {
     let canSwitchDockedMode: Bool
+    /// Set while Console Home is on: the button opens EmulationView's console menu instead of the
+    /// classic menu. nil keeps the classic menu.
+    let onOpenConsoleMenu: (() -> Void)?
     @EnvironmentObject var ryujinxController: RyujinxController
-    @ObservedObject var controllerManager: ControllerManager = .shared
     @ObservedObject private var nativeSettings = NativeSettingsManager.shared
     @ObservedObject private var liveRender = LiveRenderSettings.shared
     @State var rotationlock: Bool = false
-    @State var showingKeyboardConfig: Bool = false
     @State var showControllerSettings: Bool = false
-    
 
-    
+    init(canSwitchDockedMode: Bool, onOpenConsoleMenu: (() -> Void)? = nil) {
+        self.canSwitchDockedMode = canSwitchDockedMode
+        self.onOpenConsoleMenu = onOpenConsoleMenu
+    }
+
     var body: some View {
-        Menu {
-            menuButton
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(buttonFill, in: Circle())
-                .overlay {
-                    Circle().strokeBorder(buttonStroke, lineWidth: 1)
+        Group {
+            if consoleStyle, let openConsoleMenu = onOpenConsoleMenu {
+                // Console Home: a plain button; the menu itself is drawn by EmulationView.
+                Button {
+                    openConsoleMenu()
+                } label: {
+                    menuLabel
                 }
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
+                .buttonStyle(ConsolePressStyle())
+            } else {
+                Menu {
+                    menuButton
+                } label: {
+                    menuLabel
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+            }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
         .accessibilityLabel("Emulation menu")
         .accessibilityIdentifier("emulation.menu")
         .sheet(isPresented: $showControllerSettings) {
-            controllerSelection
+            InGameControllerSelection()
         }
+    }
+
+    private var menuLabel: some View {
+        Image(systemName: "ellipsis")
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 30, height: 30)
+            .background(buttonFill, in: Circle())
+            .overlay {
+                Circle().strokeBorder(buttonStroke, lineWidth: 1)
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
     }
     
     
@@ -179,9 +199,16 @@ struct InGameConfigView: View {
             Label("Resolution & Upscaler", systemImage: "aspectratio")
         }
     }
+}
 
-    @ViewBuilder
-    private var controllerSelection: some View {
+/// The controller list opened from the in-game menu (classic and Console Home styles).
+struct InGameControllerSelection: View {
+    @ObservedObject var controllerManager: ControllerManager = .shared
+    @State private var showingKeyboardConfig: Bool = false
+
+    init() {}
+
+    var body: some View {
         List {
             Section("Controller Selection") {
                 if controllerManager.selectedControllers.isEmpty {

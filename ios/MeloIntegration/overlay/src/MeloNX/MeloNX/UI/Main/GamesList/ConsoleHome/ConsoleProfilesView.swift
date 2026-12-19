@@ -12,6 +12,9 @@
 //  that hands over to the system keyboard, and Save / Cancel rows. Photos is the only UIKit
 //  sheet (the system photo picker); the page's controller listener is off while it is up.
 //
+//  + then Play Activity shows a read-only list of that user's played games (ConsolePlayTime),
+//  most recent first; B returns to the picker.
+//
 
 import SwiftUI
 import UIKit
@@ -53,6 +56,11 @@ struct ConsoleProfilesView: View {
     @State private var swatchFocus = 0
     @State private var swatchIndex = 0
     @State private var gridColumns = 1
+
+    // Play activity (one user's played games, read-only)
+    @State private var activityAccount: Account?
+    @State private var activityEntries: [ConsoleProfilesActivityEntry] = []
+    @State private var activityFocus = 0
 
     // Shared
     @State private var panel: ConsolePanelRequest?
@@ -111,6 +119,8 @@ struct ConsoleProfilesView: View {
             editorContent
         case .avatars:
             avatarContent
+        case .activity:
+            activityContent
         }
     }
 
@@ -119,6 +129,7 @@ struct ConsoleProfilesView: View {
         case .picker: return "Users"
         case .editor: return editing == nil ? "New User" : "Edit User"
         case .avatars: return "Choose an Icon"
+        case .activity: return "Play Activity"
         }
     }
 
@@ -127,6 +138,7 @@ struct ConsoleProfilesView: View {
         case .picker: return "person.2.fill"
         case .editor: return editing == nil ? "person.crop.circle.badge.plus" : "person.crop.circle"
         case .avatars: return "face.smiling"
+        case .activity: return "clock.fill"
         }
     }
 
@@ -141,6 +153,8 @@ struct ConsoleProfilesView: View {
             return [.back("Cancel"), .ok(editorOkTitle)]
         case .avatars:
             return [.back(), .ok(avatarZone == .swatches ? "Set Color" : "Choose")]
+        case .activity:
+            return [.back()]
         }
     }
 
@@ -385,6 +399,7 @@ struct ConsoleProfilesView: View {
         let removable = canRemove(account, in: profiles)
         var actions: [ConsoleAction] = [
             ConsoleAction("Edit Profile", "pencil", id: "profiles.edit") { openEditor(for: account) },
+            ConsoleAction("Play Activity", "clock", id: "profiles.activity") { openActivity(for: account) },
         ]
         if removable {
             actions.append(ConsoleAction("Remove Profile", "trash", id: "profiles.remove", destructive: true,
@@ -1055,6 +1070,8 @@ struct ConsoleProfilesView: View {
             handleEditor(event)
         case .avatars:
             handleAvatars(event)
+        case .activity:
+            handleActivity(event)
         }
     }
 
@@ -1177,6 +1194,157 @@ struct ConsoleProfilesView: View {
         }
     }
 
+    // MARK: Play activity
+
+    /// Bounds the list; far more games than anyone keeps installed.
+    private static let activityLimit = 100
+
+    private func openActivity(for account: Account) {
+        nameFieldFocused = false
+        let games = RyujinxController.shared.games
+        var titles: [String: String] = [:]
+        for game in games {
+            titles[ConsoleRecents.key(for: game)] = game.titleName
+        }
+        activityEntries = ConsolePlayTime.history(forUser: account.id)
+            .prefix(Self.activityLimit)
+            .map { entry in
+                ConsoleProfilesActivityEntry(
+                    id: entry.key,
+                    title: titles[entry.key] ?? Self.fallbackTitle(for: entry.key),
+                    amount: ConsolePlayTime.amountText(seconds: entry.seconds),
+                    lastPlayed: entry.lastPlayed.map { ConsolePlayTime.lastPlayedText($0) })
+            }
+        activityAccount = account
+        activityFocus = 0
+        mode = .activity
+        ConsoleSounds.play(.open)
+    }
+
+    /// A removed game still lists under its file name (the key is "titleID|file name").
+    private static func fallbackTitle(for key: String) -> String {
+        let file = key.components(separatedBy: "|").dropFirst().joined(separator: "|")
+        let name = URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent
+        return file.isEmpty || name.isEmpty ? "Unknown game" : name
+    }
+
+    private func closeActivity() {
+        ConsoleSounds.play(.back)
+        mode = .picker
+        activityAccount = nil
+        activityEntries = []
+    }
+
+    private func activityRow(_ entry: ConsoleProfilesActivityEntry) -> ConsoleRow {
+        .info("profiles.activity.\(entry.id)", entry.title, value: entry.amount, symbol: "gamecontroller.fill")
+    }
+
+    private var activityContent: some View {
+        VStack(spacing: 0) {
+            if let account = activityAccount {
+                activityHeader(account)
+            }
+            if activityEntries.isEmpty {
+                activityEmpty
+            } else {
+                activityList
+            }
+        }
+        .fontDesign(.rounded)
+    }
+
+    private func activityHeader(_ account: Account) -> some View {
+        HStack(spacing: 12) {
+            ConsoleAvatar(image: avatarImages[account.id], side: 40, palette: palette)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(account.name)
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                Text(activityEntries.isEmpty ? "Games this user has played show up here."
+                                             : "Most recently played first")
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundStyle(palette.secondaryInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var activityEmpty: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 0)
+            Image(systemName: "clock")
+                .font(.system(size: 40, weight: .medium))
+                .foregroundStyle(palette.secondaryInk)
+            Text("No play activity yet.")
+                .font(.system(size: 17, weight: .medium, design: .rounded))
+                .foregroundStyle(palette.ink)
+                .multilineTextAlignment(.center)
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var activityList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(Array(activityEntries.enumerated()), id: \.element.id) { index, entry in
+                        ConsoleRowCard(row: activityRow(entry), focused: index == activityFocus,
+                                       cursorSpace: cursorSpace, palette: palette, height: 56,
+                                       detail: entry.lastPlayed) {
+                            tapActivity(index)
+                        }
+                        .id(index)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: activityFocus) { _, index in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(index) }
+            }
+        }
+    }
+
+    private func tapActivity(_ index: Int) {
+        guard activityEntries.indices.contains(index), index != activityFocus else { return }
+        moveCursor { activityFocus = index }
+    }
+
+    private func handleActivity(_ event: MenuNavigation) {
+        let count = activityEntries.count
+        switch event {
+        case .up:
+            if activityFocus > 0 { moveCursor { activityFocus -= 1 } } else { bump(-1) }
+        case .down:
+            if activityFocus < count - 1 { moveCursor { activityFocus += 1 } } else { bump(1) }
+        case .left:
+            bump(-1)
+        case .right:
+            bump(1)
+        case .confirm:
+            // Read-only rows.
+            ConsoleSounds.play(.bump)
+        case .cancel:
+            closeActivity()
+        case .options:
+            break
+        }
+    }
+
     // MARK: Helpers
 
     /// Every cursor move goes through here: the glide, one selection tick and one sound.
@@ -1212,6 +1380,15 @@ private enum ConsoleProfilesMode: Equatable {
     case picker
     case editor
     case avatars
+    case activity
+}
+
+/// One row of a user's play activity, prepared when the page opens.
+private struct ConsoleProfilesActivityEntry: Identifiable {
+    let id: String
+    let title: String
+    let amount: String
+    let lastPlayed: String?
 }
 
 private enum ConsoleProfilesAvatarZone: Equatable {

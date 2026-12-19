@@ -54,13 +54,29 @@ struct ConsoleGameInfoView: View {
     private var facts: [ConsoleRow] {
         let path = game.fileURL.path
         let location = path.range(of: "/roms/").map { String(path[$0.lowerBound...]) } ?? path
-        return [
+        var rows: [ConsoleRow] = [
             .info("version", "Version", value: game.version),
             .info("titleID", "Title ID", value: game.titleId),
             .info("size", "Size", value: sizeLabel),
-            .info("format", "Format", value: ConsoleRowItem.game(game).badge ?? "—"),
-            .info("location", "Location", value: location)
+            .info("format", "Format", value: ConsoleRowItem.game(game).badge ?? "—")
         ]
+        // Play activity, only once the game has been played.
+        let played = ConsolePlayTime.seconds(for: game)
+        if played > 0 {
+            rows.append(.info("playTime", "Play Time", value: ConsolePlayTime.amountText(seconds: played)))
+            if let last = ConsolePlayTime.lastPlayed(for: game) {
+                rows.append(.info("lastPlayed", "Last Played", value: ConsolePlayTime.lastPlayedDay(last)))
+            }
+        }
+        rows.append(.info("location", "Location", value: location))
+        return rows
+    }
+
+    /// True when `focus` is on the Title ID row (A copies it), wherever that row sits.
+    private func isTitleIDFocused(actionCount: Int) -> Bool {
+        let rows = facts
+        let index = focus - actionCount
+        return rows.indices.contains(index) && rows[index].id == "titleID"
     }
 
     var body: some View {
@@ -122,7 +138,7 @@ struct ConsoleGameInfoView: View {
 
     private var hints: [ConsoleHintItem] {
         if focus < actions.count { return [.back(), .ok(actions[focus].title)] }
-        return focus == actions.count + 1 ? [.back(), .ok("Copy ID")] : [.back()]
+        return isTitleIDFocused(actionCount: actions.count) ? [.back(), .ok("Copy ID")] : [.back()]
     }
 
     private func cover(side: CGFloat) -> some View {
@@ -221,7 +237,7 @@ struct ConsoleGameInfoView: View {
             return
         case .confirm:
             if buttons.indices.contains(focus) { buttons[focus].run() }
-            else if focus == count + 1 { copyID() }
+            else if isTitleIDFocused(actionCount: count) { copyID() }
             else { ConsoleSounds.play(.bump) }
             return
         case .left: if focus < count { next -= 1 }

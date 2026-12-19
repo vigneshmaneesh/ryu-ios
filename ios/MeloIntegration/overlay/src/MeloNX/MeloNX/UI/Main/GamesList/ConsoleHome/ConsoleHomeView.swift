@@ -70,6 +70,10 @@ struct ConsoleHomeView<GameMenu: View>: View {
     /// The Shortcuts app could not be opened (it was removed); the VPN panel says so.
     @State private var shortcutsMissing = false
     @AppStorage(LocalDevVPNLink.setUpDefaultsKey) private var vpnShortcutSetUp = false
+    /// The once-per-launch start-up animation and user picker are over the home. Only the first home
+    /// of the launch can get true: shouldShow() answers once per process (this initial value is
+    /// re-evaluated on every init of the view, and every home after a game is a new view).
+    @State private var showingStartup = ConsoleStartup.shouldShow()
 
     /// The cursor's quick, lightly damped glide between tiles and dock buttons.
     private var cursorSpring: Animation {
@@ -105,7 +109,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
     private var isActive: Bool {
         activeSheet == nil && controllerEditor == nil && page == nil && panel == nil
-            && !importing && launchingKey == nil
+            && !importing && launchingKey == nil && !showingStartup
     }
 
     /// One value for "the cursor moved", so a tap that changes both focus and selection ticks once.
@@ -152,7 +156,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         }
         .background(palette.background.ignoresSafeArea())
         .allowsHitTesting(page == nil && panel == nil)
-        .accessibilityHidden(page != nil)
+        .accessibilityHidden(page != nil || showingStartup)
         .overlay { pageLayer }
         .overlay {
             if let panel {
@@ -171,6 +175,25 @@ struct ConsoleHomeView<GameMenu: View>: View {
                 .opacity(launchingKey == nil ? 0 : 1)
                 .allowsHitTesting(launchingKey != nil)
         }
+        .overlay {
+            if showingStartup {
+                ConsoleStartupView(palette: palette) { userChanged in
+                    showingStartup = false
+                    if userChanged { loadProfile() }
+                    appeared = true
+                }
+            }
+        }
+        // System notifications draw over pages and panels; they wait while a UIKit sheet, the launch
+        // zoom or the start-up screen is up, and the host clears them when a game starts.
+        .overlay {
+            ConsoleToastHost(palette: palette,
+                             visible: launchingKey == nil && activeSheet == nil && controllerEditor == nil
+                                 && !showingStartup)
+        }
+        .consoleSystemNotifications(active: launchingKey == nil && !showingStartup,
+                                    jitReady: jitReady, vpnUp: vpnUp)
+        .fontDesign(.rounded)
         .statusBarHidden(true)
         .sensoryFeedback(.selection, trigger: cursorSignature)
         .sensoryFeedback(.selection, trigger: panelFocus)
@@ -186,7 +209,8 @@ struct ConsoleHomeView<GameMenu: View>: View {
         .onAppear {
             loadProfile()
             launchingKey = nil
-            appeared = true
+            // With the start-up screen up, the home's entry animation plays as it ends instead.
+            if !showingStartup { appeared = true }
         }
         .onDisappear {
             // A launch has just recorded the played game as the selection; keep that one.

@@ -53,6 +53,10 @@ final class StatisticsHandler: ObservableObject {
     }
 
     func registerPush() {
+        // Ryu integration: create the play-time tracker while the game loads, so it reads the
+        // opened user before the first frame instead of during gameplay.
+        _ = ConsolePlayTime.shared
+
         Self.routeLock.lock()
         Self.current = self
         let needsRegistration = !Self.registered
@@ -84,6 +88,8 @@ final class StatisticsHandler: ObservableObject {
                     handler.started = started
                 }
                 handler.performance.update(fps: fps, frameTime: frameTime, fifo: fifo)
+                // Ryu integration: console home play time (counts only real, unpaused gameplay).
+                ConsolePlayTime.shared.record(statisticsStarted: started)
             }
         }
     }

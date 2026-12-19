@@ -111,6 +111,7 @@ struct ConsoleJITView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
+        .fontDesign(.rounded)
     }
 
     private func cover(_ side: CGFloat) -> some View {
