@@ -214,6 +214,7 @@ struct ConsolePanelPresenter: View {
     }
 
     var body: some View {
+        // ConsolePanelView plays .close on a dismiss and .select after a choice; `close` stays silent.
         ConsolePanelView(title: request.title, subtitle: request.subtitle, actions: request.actions,
                          focus: $focus, palette: palette, cursorSpring: cursorSpring, close: close)
             .sensoryFeedback(.selection, trigger: focus)

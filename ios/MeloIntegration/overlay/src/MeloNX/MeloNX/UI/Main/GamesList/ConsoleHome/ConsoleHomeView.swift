@@ -178,6 +178,10 @@ struct ConsoleHomeView<GameMenu: View>: View {
         .sensoryFeedback(.impact(weight: .medium), trigger: launchTick)
         .onChange(of: cursorSignature) { _, _ in ConsoleSounds.tick(enabled: menuSounds) }
         .onChange(of: panelFocus) { _, _ in ConsoleSounds.tick(enabled: menuSounds) }
+        // Update/DLC/Mod Manager and the layout editor are dismissed outside this view.
+        .onChange(of: activeSheet == nil && controllerEditor == nil) { _, closed in
+            if closed { ConsoleSounds.play(.close) }
+        }
         .consoleInputHost(homeActive: isActive) { navigate($0) }
         .onAppear {
             loadProfile()
@@ -215,7 +219,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
             checks = vpnRequestedHere && foreground ? checks + 1 : 0
             if vpnRequestedHere && checks >= 5 {
                 vpnRequestedHere = false
-                if isActive { openPanel(.vpn) }
+                if isActive { openPanel(.vpn, sound: .error) }
             }
             try? await Task.sleep(for: .seconds(1))
         }
@@ -230,6 +234,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
     }
 
     private func runVPNShortcut() {
+        ConsoleSounds.play(.select)
         vpnRequestedHere = true
         LocalDevVPNLink.runShortcut { opened in
             shortcutsMissing = !opened
@@ -237,15 +242,16 @@ struct ConsoleHomeView<GameMenu: View>: View {
                 vpnShortcutSetUp = true
             } else {
                 vpnRequestedHere = false
-                openPanel(.vpn)
+                openPanel(.vpn, sound: .error)
             }
         }
     }
 
     private func openShortcutsApp() {
+        ConsoleSounds.play(.select)
         LocalDevVPNLink.openShortcutsApp { opened in
             shortcutsMissing = !opened
-            if !opened { openPanel(.vpn) }
+            if !opened { openPanel(.vpn, sound: .error) }
         }
     }
 
@@ -274,7 +280,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
             if jitRequestedHere && checks >= 5 {
                 jitRequestedHere = false
                 jitSessionState.activationFailed()
-                if isActive { openPanel(.jit) }
+                if isActive { openPanel(.jit, sound: .error) }
             }
             try? await Task.sleep(for: .seconds(1))
         }
@@ -291,8 +297,9 @@ struct ConsoleHomeView<GameMenu: View>: View {
             return
         }
         if jitProvider == .disabled {
-            openPanel(.jit)
+            openPanel(.jit, sound: .error)
         } else {
+            ConsoleSounds.play(.select)
             jitRequestedHere = true
             EnableJIT.enableJIT(jitProvider, explicitRetry: true)
         }
@@ -323,33 +330,46 @@ struct ConsoleHomeView<GameMenu: View>: View {
     private func pageView(_ page: ConsoleHomePage) -> some View {
         switch page {
         case .settings:
-            ConsoleSettingsView(scope: .global) { closePage() }
+            ConsoleSettingsView(scope: .global) { leavePage() }
         case .controllers:
-            ConsoleSettingsView(scope: .global, controllersOnly: true) { closePage() }
+            ConsoleSettingsView(scope: .global, controllersOnly: true) { leavePage() }
         case .gameSettings(let game):
-            ConsoleSettingsView(scope: .game(game)) { closePage() }
+            ConsoleSettingsView(scope: .game(game)) { leavePage() }
         case .library:
             libraryScreen
         case .profiles:
             ConsoleProfilesView {
-                closePage()
+                leavePage()
                 loadProfile()
             }
         case .gameInfo(let game):
             ConsoleGameInfoView(game: game,
-                                onStart: { closePage { launch(game, key: nil) } },
+                                onStart: { startFromPage(game) },
                                 onSettings: { openPage(.gameSettings(game)) },
-                                onClose: { closePage() })
+                                onClose: { leavePage() })
         }
     }
 
     private func openPage(_ newPage: ConsoleHomePage) {
         // With no title ID the native setting keys would collide with global preferences.
         if case .gameSettings(let game) = newPage, game.titleId.isEmpty || game.titleId == "0" {
-            openPanel(.missingTitleID)
+            openPanel(.missingTitleID, sound: .error)
             return
         }
+        ConsoleSounds.play(.select)
         withAnimation(ConsoleMotion.page(reduceMotion: reduceMotion)) { page = newPage }
+    }
+
+    /// B / Back on a page: back to the home.
+    private func leavePage() {
+        ConsoleSounds.play(.back)
+        closePage()
+    }
+
+    /// Start chosen on a page: the chime plays now, the game starts once the page has closed.
+    private func startFromPage(_ game: GameInfo) {
+        ConsoleSounds.play(.launch)
+        closePage { launch(game, key: nil, chime: false) }
     }
 
     /// Closes the page; `action` runs once the home is listening to the controller again.
@@ -495,14 +515,16 @@ struct ConsoleHomeView<GameMenu: View>: View {
     private var libraryScreen: some View {
         ConsoleLibraryView(games: ryujinxController.games, palette: palette, animated: !reduceMotion,
                            cursorSpring: cursorSpring,
-                           onStart: { game in closePage { launch(game, key: nil) } },
+                           onStart: { game in startFromPage(game) },
                            onOptions: { game in
+                               // The panel opens after the page closes; its sound plays now.
+                               ConsoleSounds.play(.open)
                                closePage {
                                    selectionKey = ConsoleRowItem.game(game).key
-                                   openPanel(.options(game))
+                                   openPanel(.options(game), sound: nil)
                                }
                            },
-                           onClose: { closePage() })
+                           onClose: { leavePage() })
     }
 
     // MARK: Dock
@@ -610,7 +632,9 @@ struct ConsoleHomeView<GameMenu: View>: View {
         }
     }
 
-    private func launch(_ game: GameInfo, key: String?) {
+    /// `chime: false` when the caller already played the launch sound (a page closing first).
+    private func launch(_ game: GameInfo, key: String?, chime: Bool = true) {
+        if chime { ConsoleSounds.play(.launch) }
         launchTick += 1
         guard !reduceMotion, let key else {
             ryujinxController.startGame(game)
@@ -647,22 +671,29 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case .settings:
             openPage(.settings)
         case .reload:
+            ConsoleSounds.play(.select)
             ryujinxController.loadGames()
         }
     }
 
     /// Runs a game file without adding it to the library.
     private func openGameFile() {
-        importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleRunningGame(result: $0) }
+        importFiles(types: [.nsp, .xci, .item], picked: .launch) { ryujinxController.handleRunningGame(result: $0) }
     }
 
     /// The document picker is presented by UIKit, out of SwiftUI's sight; keep controller input
     /// away from the hidden home screen until it reports back (pick, cancel or no presenter).
-    private func importFiles(types: [UTType], securityScoped: Bool = true,
+    /// `picked` is the sound for a chosen file; a cancel plays close, a failure error.
+    private func importFiles(types: [UTType], securityScoped: Bool = true, picked: ConsoleSound = .select,
                              completion: @escaping (Result<[URL], Error>) -> Void) {
+        ConsoleSounds.play(.open)
         importing = true
         FileImporterManager.shared.importFiles(types: types, securityScoped: securityScoped) { result in
             importing = false
+            switch result {
+            case .success: ConsoleSounds.play(picked)
+            case .failure(let error): ConsoleSounds.play((error as NSError).code == 2 ? .close : .error)
+            }
             completion(result)
         }
     }
@@ -675,11 +706,19 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
     // MARK: Options and System panel
 
-    private func openPanel(_ newPanel: ConsolePanel) {
+    /// `sound`: .error for a panel reporting a failure, nil when the caller already played one.
+    private func openPanel(_ newPanel: ConsolePanel, sound: ConsoleSound? = .open) {
+        if let sound { ConsoleSounds.play(sound) }
         panelFocus = 0
         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { panel = newPanel }
     }
 
+    private func presentSheet(_ sheet: ActiveSheet) {
+        ConsoleSounds.play(.open)
+        activeSheet = sheet
+    }
+
+    /// Silent: ConsolePanelView plays the dismiss sound itself, and also calls this after a choice.
     private func closePanel() {
         withAnimation(.easeOut(duration: 0.18)) { panel = nil }
     }
@@ -736,10 +775,13 @@ struct ConsoleHomeView<GameMenu: View>: View {
                 ConsoleAction("Game Settings", ryujinxController.hasPerGameConfig(game.titleId) ? "checkmark.circle" : "gearshape") {
                     openPage(.gameSettings(game))
                 },
-                ConsoleAction("Controller Layout", "formfitting.gamecontroller") { controllerEditor = game },
-                ConsoleAction("Update Manager", "arrow.up.circle") { activeSheet = .update(game: game) },
-                ConsoleAction("DLC Manager", "plus.circle") { activeSheet = .dlc(game: game) },
-                ConsoleAction("Mod Manager", "folder.circle") { activeSheet = .mods(game: game) },
+                ConsoleAction("Controller Layout", "formfitting.gamecontroller") {
+                    ConsoleSounds.play(.open)
+                    controllerEditor = game
+                },
+                ConsoleAction("Update Manager", "arrow.up.circle") { presentSheet(.update(game: game)) },
+                ConsoleAction("DLC Manager", "plus.circle") { presentSheet(.dlc(game: game)) },
+                ConsoleAction("Mod Manager", "folder.circle") { presentSheet(.mods(game: game)) },
             ]
             actions += SaveDataType.allCases.map { type in
                 ConsoleAction("Open \(type.name)", type.symbol) { ryujinxController.openSaveDirectory(for: game, type: type) }
@@ -751,12 +793,12 @@ struct ConsoleHomeView<GameMenu: View>: View {
             return actions
         case .confirmDelete(let game):
             return [
-                ConsoleAction("Cancel", "xmark", keepsPanel: true) { openPanel(.options(game)) },
+                ConsoleAction("Cancel", "xmark", keepsPanel: true) { openPanel(.options(game), sound: .back) },
                 ConsoleAction("Delete Game", "trash.fill", destructive: true) { deleteGame(game) },
             ]
         case .confirmClearShaders(let game):
             return [
-                ConsoleAction("Cancel", "xmark", keepsPanel: true) { openPanel(.options(game)) },
+                ConsoleAction("Cancel", "xmark", keepsPanel: true) { openPanel(.options(game), sound: .back) },
                 ConsoleAction("Clear Shader Cache", "trash", destructive: true) {
                     ryujinxController.clearShaderCache(game)
                 },
@@ -767,12 +809,12 @@ struct ConsoleHomeView<GameMenu: View>: View {
                 return [
                     ConsoleAction("Try Again", "arrow.clockwise") { enableJIT() },
                     ConsoleAction("Open Settings", "gearshape") { openPage(.settings) },
-                    ConsoleAction("Close", "xmark") {},
+                    ConsoleAction("Close", "xmark") { ConsoleSounds.play(.close) },
                 ]
             }
             return [
                 ConsoleAction("Open Settings", "gearshape") { openPage(.settings) },
-                ConsoleAction("Close", "xmark") {},
+                ConsoleAction("Close", "xmark") { ConsoleSounds.play(.close) },
             ]
         case .vpn:
             if vpnUp {
@@ -784,11 +826,11 @@ struct ConsoleHomeView<GameMenu: View>: View {
             return [
                 ConsoleAction(vpnShortcutSetUp ? "Try Again" : "Run Shortcut", "play.fill") { runVPNShortcut() },
                 ConsoleAction("Open Shortcuts", "square.stack.3d.up") { openShortcutsApp() },
-                ConsoleAction("Close", "xmark") {},
+                ConsoleAction("Close", "xmark") { ConsoleSounds.play(.close) },
             ]
         case .system:
             guard !ryujinxController.firmwareInstallState.isInstalling else {
-                return [ConsoleAction("Close", "xmark") {}]
+                return [ConsoleAction("Close", "xmark") { ConsoleSounds.play(.close) }]
             }
             var actions: [ConsoleAction] = []
             if ryujinxController.firmwareInstalled {
@@ -796,6 +838,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
                     let applet = GameInfo(containerFolder: URL(string: "none")!, fileType: .item,
                                           fileURL: URL(string: "0x0100000000001009")!, titleName: "Avatar Editor",
                                           titleId: "0", developer: "System", version: ryujinxController.firmwareVersion)
+                    ConsoleSounds.play(.launch)
                     ryujinxController.startGame(applet)
                 })
                 actions.append(ConsoleAction("Update Firmware", "arrow.down.circle") { importFirmware() })
@@ -825,30 +868,34 @@ struct ConsoleHomeView<GameMenu: View>: View {
             withAnimation(cursorSpring) { focus = .avatar }
         case (.tiles, .down):
             withAnimation(cursorSpring) { focus = .dock(0) }
-        case (.avatar, .down), (.avatar, .cancel):
+        case (.avatar, .down):
+            withAnimation(cursorSpring) { focus = .tiles }
+        case (.avatar, .cancel), (.dock, .cancel):
+            // The back sound plays first, so the cursor tick that follows is dropped.
+            ConsoleSounds.play(.back)
             withAnimation(cursorSpring) { focus = .tiles }
         case (.avatar, .confirm):
             openPage(.profiles)
-        case (.avatar, .left), (.avatar, .right), (.avatar, .up):
-            break
         case (.tiles, .confirm):
             activate(items[selected])
         case (.tiles, .options):
-            if case .game(let game) = items[selected] { openPanel(.options(game)) }
+            if case .game(let game) = items[selected] { openPanel(.options(game)) } else { ConsoleSounds.play(.bump) }
         case (.dock(let index), .left):
-            if index > 0 { withAnimation(cursorSpring) { focus = .dock(index - 1) } }
+            if index > 0 { withAnimation(cursorSpring) { focus = .dock(index - 1) } } else { ConsoleSounds.play(.bump) }
         case (.dock(let index), .right):
-            if index < dockCount - 1 { withAnimation(cursorSpring) { focus = .dock(index + 1) } }
-        case (.dock, .up), (.dock, .cancel):
+            if index < dockCount - 1 { withAnimation(cursorSpring) { focus = .dock(index + 1) } } else { ConsoleSounds.play(.bump) }
+        case (.dock, .up):
             withAnimation(cursorSpring) { focus = .tiles }
         case (.dock(let index), .confirm):
             perform(ConsoleDockItem.allCases[index])
         default:
-            break
+            // Nothing to do here (avatar left/right/up, B on the row, down from the dock...).
+            ConsoleSounds.play(.bump)
         }
     }
 
     private func bump(_ direction: CGFloat) {
+        ConsoleSounds.play(.bump)
         guard !reduceMotion else { return }
         bumpDirection = direction
         edgeBump += 1
@@ -991,18 +1038,6 @@ enum ConsoleRecents {
     }
 }
 
-/// Short original menu sounds: the system's keyboard tick, which follows the ring/silent switch.
-enum ConsoleSounds {
-    /// Settings > Home Menu Sounds (on by default).
-    static var isEnabled: Bool {
-        UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true
-    }
-
-    static func tick(enabled: Bool) {
-        guard enabled else { return }
-        AudioServicesPlaySystemSound(1104)
-    }
-}
 
 enum ConsoleDockItem: CaseIterable, Hashable {
     case addGame, controllers, vpn, jit, system, settings, reload
@@ -1384,6 +1419,7 @@ private struct ConsoleLibraryView: View {
 
     private func move(to index: Int) {
         guard games.indices.contains(index) else {
+            ConsoleSounds.play(.bump)
             edgeBump += 1
             return
         }
@@ -1392,8 +1428,9 @@ private struct ConsoleLibraryView: View {
 
     private func handle(_ event: MenuNavigation) {
         guard !ConsoleUIKit.isPresenting else { return }
+        // onStart, onOptions and onClose play their own sounds (launch, open, back).
         guard !games.isEmpty else {
-            if case .cancel = event { onClose() }
+            if case .cancel = event { onClose() } else { ConsoleSounds.play(.bump) }
             return
         }
         switch event {
@@ -1401,8 +1438,8 @@ private struct ConsoleLibraryView: View {
         case .right: move(to: focus + 1)
         case .up: move(to: focus - columns)
         case .down: move(to: focus + columns)
-        case .confirm: if games.indices.contains(focus) { onStart(games[focus]) }
-        case .options: if games.indices.contains(focus) { onOptions(games[focus]) }
+        case .confirm: if games.indices.contains(focus) { onStart(games[focus]) } else { ConsoleSounds.play(.bump) }
+        case .options: if games.indices.contains(focus) { onOptions(games[focus]) } else { ConsoleSounds.play(.bump) }
         case .cancel: onClose()
         }
     }
@@ -1423,49 +1460,104 @@ struct ConsolePanelView: View {
         ZStack {
             Color.black.opacity(0.35)
                 .ignoresSafeArea()
-                .onTapGesture(perform: close)
+                .onTapGesture(perform: dismissPanel)
 
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 3) {
+            GeometryReader { geo in
+                let layout = PanelLayout(size: geo.size, rows: actions.count, subtitle: subtitle ?? "")
+                card(layout)
+                    .frame(width: geo.size.width, height: geo.size.height)
+            }
+        }
+        .consoleNavigation(panel: true) { event in
+            guard !ConsoleUIKit.isPresenting else { return }
+            switch event {
+            case .up:
+                if focus > 0 { withAnimation(cursorSpring) { focus -= 1 } } else { ConsoleSounds.play(.bump) }
+            case .down:
+                if focus < actions.count - 1 { withAnimation(cursorSpring) { focus += 1 } } else { ConsoleSounds.play(.bump) }
+            case .confirm: if actions.indices.contains(focus) { choose(actions[focus]) }
+            case .cancel, .options: dismissPanel()
+            case .left, .right: ConsoleSounds.play(.bump)
+            }
+        }
+    }
+
+    /// Sizes from the space the panel has, like the rest of the home: larger type and rows on iPad, and on
+    /// a short screen (iPhone landscape) the rows tighten so the whole list fits before it has to scroll.
+    /// Not `Layout`, which would shadow SwiftUI's Layout protocol inside this view.
+    private struct PanelLayout {
+        let scale: CGFloat
+        /// One row's pitch: the row itself plus the 4 * scale spacing under it.
+        let rowHeight: CGFloat
+        let width: CGFloat
+        let margin: CGFloat
+
+        init(size: CGSize, rows: Int, subtitle: String) {
+            let s = min(max(min(size.height / 400, size.width / 640), 0.85), 1.35)
+            scale = s
+            margin = 20 * s
+            width = min(420 * s, size.width - 2 * margin)
+            // Header and hint row at this scale: paddings and the title, about 18 * s per subtitle line
+            // (15 * s type averages about 7.2 * s per character across the text width), then the hints.
+            let perLine = max(1, ((width - 40 * s) / (7.2 * s)).rounded(.down))
+            let lines = subtitle.isEmpty ? 0 : (CGFloat(subtitle.count) / perLine).rounded(.up)
+            let chrome = (52 + 18 * lines + 44) * s
+            let room = size.height - 2 * margin - chrome
+            let natural = 48 * s
+            // Rows tighten to fit a short screen, but not below a comfortable touch height.
+            rowHeight = rows > 0 ? min(natural, max(40 * s, room / CGFloat(rows))) : natural
+        }
+    }
+
+    private func card(_ layout: PanelLayout) -> some View {
+        let s = layout.scale
+        return VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 3 * s) {
                     Text(title)
-                        .font(.headline)
+                        .font(.system(size: 17 * s, weight: .semibold))
                         .lineLimit(2)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.subheadline)
+                            .font(.system(size: 15 * s))
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 18)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 20 * s)
+                .padding(.top, 18 * s)
+                .padding(.bottom, 10 * s)
 
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(spacing: 4) {
+                        VStack(spacing: 4 * s) {
                             ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
                                 Button {
                                     focus = index
                                     choose(action)
                                 } label: {
-                                    HStack(spacing: 12) {
+                                    HStack(spacing: 12 * s) {
                                         Image(systemName: action.symbol)
-                                            .frame(width: 24)
+                                            .frame(width: 24 * s)
                                         Text(action.title)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
                                         Spacer(minLength: 0)
                                         if action.checked {
                                             Image(systemName: "checkmark")
-                                                .font(.body.weight(.semibold))
+                                                .font(.system(size: 17 * s, weight: .semibold))
                                                 .foregroundStyle(palette.title)
                                         }
                                     }
-                                    .font(.body.weight(.medium))
+                                    .font(.system(size: 17 * s, weight: .medium))
                                     .foregroundStyle(action.destructive ? Color.red : palette.ink)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 11)
+                                    .padding(.horizontal, 14 * s)
+                                    .padding(.vertical, 2 * s)
+                                    // A fixed height rather than padding around a guessed line height, so
+                                    // the rows add up to exactly the height the frame below allows them.
+                                    .frame(minHeight: layout.rowHeight - 4 * s)
                                     .background {
                                         if index == focus {
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            RoundedRectangle(cornerRadius: 12 * s, style: .continuous)
                                                 .fill(palette.title.opacity(0.12))
                                         }
                                     }
@@ -1475,48 +1567,50 @@ struct ConsolePanelView: View {
                                 .id(index)
                             }
                         }
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 8 * s)
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    // As tall as the rows need, shrinking (and scrolling) when the screen is shorter.
-                    .frame(maxHeight: CGFloat(actions.count) * 48 + 4)
+                    // As tall as the rows need, shrinking (and scrolling) when the screen is still shorter.
+                    // The rows total count * rowHeight - 4 * s (no spacing after the last); 2 * s of slack
+                    // keeps pixel rounding from making a list that fits scroll by a fraction of a point.
+                    .frame(maxHeight: CGFloat(actions.count) * layout.rowHeight - 2 * s)
                     .onAppear { proxy.scrollTo(focus, anchor: .center) }
                     .onChange(of: focus) { _, index in
                         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(index) }
                     }
                 }
 
-                HStack(spacing: 16) {
+                HStack(spacing: 16 * s) {
                     Spacer()
-                    ConsoleHint(symbol: "b.circle.fill", text: "Back", size: 13)
-                        .onTapGesture(perform: close)
-                    ConsoleHint(symbol: "a.circle.fill", text: "OK", size: 13)
+                    ConsoleHint(symbol: "b.circle.fill", text: "Back", size: 13 * s)
+                        .frame(minHeight: 32 * s)
+                        .onTapGesture(perform: dismissPanel)
+                    ConsoleHint(symbol: "a.circle.fill", text: "OK", size: 13 * s)
+                        .frame(minHeight: 32 * s)
                         .onTapGesture { if actions.indices.contains(focus) { choose(actions[focus]) } }
                 }
                 .foregroundStyle(palette.ink)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 20 * s)
+                .padding(.vertical, 6 * s)
             }
-            .frame(maxWidth: 420)
-            .background(palette.panel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
-            .padding(24)
-        }
-        .consoleNavigation(panel: true) { event in
-            guard !ConsoleUIKit.isPresenting else { return }
-            switch event {
-            case .up: withAnimation(cursorSpring) { focus = max(0, focus - 1) }
-            case .down: withAnimation(cursorSpring) { focus = min(actions.count - 1, focus + 1) }
-            case .confirm: if actions.indices.contains(focus) { choose(actions[focus]) }
-            case .cancel, .options: close()
-            case .left, .right: break
-            }
-        }
+            .frame(width: layout.width)
+            .background(palette.panel, in: RoundedRectangle(cornerRadius: 22 * s, style: .continuous))
+            .shadow(color: .black.opacity(0.25), radius: 24 * s, y: 8 * s)
+            .padding(layout.margin)
     }
 
+    /// Closed without a choice (B, Back, a tap outside). `close` itself stays silent, since a choice also calls it.
+    private func dismissPanel() {
+        ConsoleSounds.play(.close)
+        close()
+    }
+
+    /// The action plays its own, more specific sound (open, launch, error...) if it has one; that one is
+    /// first, so the generic select after it is dropped.
     private func choose(_ action: ConsoleAction) {
         if !action.keepsPanel { close() }
         action.run()
+        ConsoleSounds.play(.select)
     }
 }
 

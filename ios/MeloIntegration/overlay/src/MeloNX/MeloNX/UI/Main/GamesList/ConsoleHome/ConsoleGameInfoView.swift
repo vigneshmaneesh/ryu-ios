@@ -21,8 +21,8 @@ struct ConsoleGameInfoView: View {
 
     private var actions: [ConsoleAction] {
         var result = [
-            ConsoleAction("Start", "play.fill", run: onStart),
-            ConsoleAction("Settings", "gearshape.fill", run: onSettings),
+            ConsoleAction("Start", "play.fill", run: start),
+            ConsoleAction("Settings", "gearshape.fill", run: openSettings),
             ConsoleAction("Copy Link", "link") {
                 var link = URLComponents()
                 link.scheme = "melonx"
@@ -30,14 +30,22 @@ struct ConsoleGameInfoView: View {
                 link.queryItems = [URLQueryItem(name: "id", value: game.titleId)]
                 if let url = link.url {
                     UIPasteboard.general.url = url
+                    ConsoleSounds.play(.select)
                     notify("Launch link copied")
+                } else {
+                    ConsoleSounds.play(.error)
                 }
             }
         ]
         if ConsoleIconCache.image(for: game) != nil {
             result.append(ConsoleAction("Save Icon", "photo.badge.arrow.down") {
-                if let icon = ConsoleIconCache.image(for: game) { PhotoExporter.save(icon) }
-                else { notify("Icon unavailable") }
+                if let icon = ConsoleIconCache.image(for: game) {
+                    ConsoleSounds.play(.select)
+                    PhotoExporter.save(icon)
+                } else {
+                    ConsoleSounds.play(.error)
+                    notify("Icon unavailable")
+                }
             })
         }
         return result
@@ -185,7 +193,18 @@ struct ConsoleGameInfoView: View {
         noticeID += 1
     }
 
+    private func start() {
+        ConsoleSounds.play(.launch)
+        onStart()
+    }
+
+    /// Silent here: the home's openPage plays .select, or .error when the game has no title ID.
+    private func openSettings() {
+        onSettings()
+    }
+
     private func copyID() {
+        ConsoleSounds.play(.select)
         UIPasteboard.general.string = game.titleId
         notify("Title ID copied")
     }
@@ -196,18 +215,26 @@ struct ConsoleGameInfoView: View {
         let count = buttons.count
         var next = focus
         switch event {
-        case .cancel: onClose(); return
+        case .cancel:
+            ConsoleSounds.play(.back)
+            onClose()
+            return
         case .confirm:
             if buttons.indices.contains(focus) { buttons[focus].run() }
             else if focus == count + 1 { copyID() }
+            else { ConsoleSounds.play(.bump) }
             return
         case .left: if focus < count { next -= 1 }
         case .right: if focus < count - 1 { next += 1 }
         case .up: if focus >= count { next = focus == count ? 0 : focus - 1 }
         case .down: next = focus < count ? count : focus + 1
-        case .options: onSettings(); return
+        case .options: openSettings(); return
         }
-        guard next != focus, (0..<(count + facts.count)).contains(next) else { edge += 1; return }
+        guard next != focus, (0..<(count + facts.count)).contains(next) else {
+            edge += 1
+            ConsoleSounds.play(.bump)
+            return
+        }
         withAnimation(ConsoleMotion.cursor(reduceMotion: reduceMotion)) { focus = next }
     }
 }

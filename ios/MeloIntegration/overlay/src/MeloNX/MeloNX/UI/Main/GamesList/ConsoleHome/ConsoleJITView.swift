@@ -28,6 +28,7 @@ struct NoJITView: View {
                     EnableJIT.enableJIT(provider)
                     while !Task.isCancelled && pending {
                         if jitEnabled() {
+                            sound(.launch)
                             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                                 ryujinxController.startGame(game)
                             }
@@ -44,12 +45,22 @@ struct NoJITView: View {
         guard !mirror, pending, !ConsoleUIKit.isPresenting else { return }
         switch event {
         case .confirm where provider != .disabled:
+            sound(.select)
             EnableJIT.enableJIT(provider, explicitRetry: true)
+        case .confirm:
+            sound(.bump)
         case .cancel:
+            sound(.back)
             ryujinxController.lastGameLaunched = nil
             ryujinxController.isRunning = .stopped
         default: break
         }
+    }
+
+    /// Menu sounds belong to the console page only, not the classic one.
+    private func sound(_ sound: ConsoleSound) {
+        guard settings.consoleHome(true).value else { return }
+        ConsoleSounds.play(sound)
     }
 
     @ViewBuilder private var page: some View {

@@ -324,7 +324,7 @@ struct ConsoleProfilesView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
             Button {
-                loadProfiles()
+                retryLoad()
             } label: {
                 ConsoleHint(symbol: "a.circle.fill", text: "Retry", size: 15)
                     .foregroundStyle(palette.ink)
@@ -372,6 +372,7 @@ struct ConsoleProfilesView: View {
             }
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        ConsoleSounds.play(.select)
         onClose()
     }
 
@@ -401,7 +402,7 @@ struct ConsoleProfilesView: View {
 
     private func confirmRemove(_ account: Account) {
         let actions: [ConsoleAction] = [
-            ConsoleAction("Cancel", "xmark", id: "profiles.remove.cancel") {},
+            ConsoleAction("Cancel", "xmark", id: "profiles.remove.cancel") { ConsoleSounds.play(.close) },
             ConsoleAction("Remove \(account.name)", "trash.fill", id: "profiles.remove.confirm",
                           destructive: true) { remove(account) },
         ]
@@ -414,7 +415,10 @@ struct ConsoleProfilesView: View {
     /// AccountManagerView.remove, unchanged: edit Profiles.json in place (keeping fields only the
     /// engine uses), move last_opened to the default user if needed, then refresh the engine.
     private func remove(_ account: Account) {
-        guard account.id != Self.defaultUserID else { return }
+        guard account.id != Self.defaultUserID else {
+            ConsoleSounds.play(.error)
+            return
+        }
         do {
             let data = try Data(contentsOf: Self.profilePath)
             guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -423,7 +427,10 @@ struct ConsoleProfilesView: View {
                 return
             }
             entries.removeAll { ($0["user_id"] as? String) == account.id }
-            guard !entries.isEmpty else { return }
+            guard !entries.isEmpty else {
+                ConsoleSounds.play(.error)
+                return
+            }
             if (root["last_opened"] as? String) == account.id {
                 root["last_opened"] = entries.first(where: { ($0["user_id"] as? String) == Self.defaultUserID })?["user_id"]
                     ?? entries.first?["user_id"]
@@ -431,10 +438,17 @@ struct ConsoleProfilesView: View {
             root["profiles"] = entries
             try JSONSerialization.data(withJSONObject: root).write(to: Self.profilePath, options: .atomic)
             Ryujinx.refreshAccountManager()
+            ConsoleSounds.play(.select)
             loadProfiles()
         } catch {
             showError("Could not remove \(account.name). \(error.localizedDescription)")
         }
+    }
+
+    /// Retry on the error screen: A or the Retry button.
+    private func retryLoad() {
+        loadProfiles()
+        ConsoleSounds.play(profiles == nil ? .error : .select)
     }
 
     private func loadProfiles() {
@@ -494,7 +508,7 @@ struct ConsoleProfilesView: View {
     }
 
     private var cancelRow: ConsoleRow {
-        ConsoleRow.button("profiles.editor.cancel", "Cancel", symbol: "xmark") { closeEditor() }
+        ConsoleRow.button("profiles.editor.cancel", "Cancel", symbol: "xmark") { cancelEditor() }
     }
 
     private static func editorAvatarSide(for size: CGSize, wide: Bool) -> CGFloat {
@@ -558,7 +572,7 @@ struct ConsoleProfilesView: View {
                 .id(0)
             HStack(spacing: 10) {
                 capsuleButton("Icons", symbol: "face.smiling") { tapEditor(0) }
-                capsuleButton("Photos", symbol: "photo") { showingPhotos = true }
+                capsuleButton("Photos", symbol: "photo") { openPhotos() }
             }
         }
     }
@@ -668,6 +682,13 @@ struct ConsoleProfilesView: View {
         }
         editorFocus = account == nil ? 1 : 0
         mode = .editor
+        ConsoleSounds.play(.select)
+    }
+
+    /// B, or Cancel chosen: leave the editor without saving.
+    private func cancelEditor() {
+        ConsoleSounds.play(.back)
+        closeEditor()
     }
 
     private func closeEditor() {
@@ -689,11 +710,13 @@ struct ConsoleProfilesView: View {
         case 0:
             openAvatars()
         case 1:
+            // The system keyboard comes up.
+            ConsoleSounds.play(.open)
             nameFieldFocused = true
         case 2:
             if !saveRow.activate() { bump(1) }
         default:
-            closeEditor()
+            cancelEditor()
         }
     }
 
@@ -721,6 +744,7 @@ struct ConsoleProfilesView: View {
                 showError("Could not save the user.")
                 return
             }
+            ConsoleSounds.play(.select)
             finishEditing(focusing: account.id)
         } else {
             guard let image = draftImage, let data = image.jpgData(), !data.isEmpty else {
@@ -735,6 +759,7 @@ struct ConsoleProfilesView: View {
                 showError("Could not confirm the new user was saved. Check the user list before trying again.")
                 return
             }
+            ConsoleSounds.play(.select)
             pickerFocus = index
             closeEditor()
         }
@@ -756,6 +781,8 @@ struct ConsoleProfilesView: View {
             get: { draftImage },
             set: { image in
                 guard let image else { return }
+                // Arrives after the picker has gone, so this is the press's one sound.
+                ConsoleSounds.play(.select)
                 draftIcon = nil
                 draftImage = image
                 if mode == .avatars {
@@ -764,6 +791,12 @@ struct ConsoleProfilesView: View {
                 }
             }
         )
+    }
+
+    /// Touch only. Cancelling the picker is silent: its choice arrives asynchronously, after dismissal.
+    private func openPhotos() {
+        ConsoleSounds.play(.open)
+        showingPhotos = true
     }
 
     // MARK: Icon grid
@@ -817,6 +850,7 @@ struct ConsoleProfilesView: View {
         iconFocus = min(max(iconFocus, 0), max(firmwareIcons.count - 1, 0))
         swatchFocus = swatchIndex
         mode = .avatars
+        ConsoleSounds.play(.select)
     }
 
     private func backToEditor() {
@@ -876,7 +910,7 @@ struct ConsoleProfilesView: View {
                     withAnimation(cursorSpring) { proxy.scrollTo(index, anchor: .center) }
                 }
             }
-            capsuleButton("Photos", symbol: "photo") { showingPhotos = true }
+            capsuleButton("Photos", symbol: "photo") { openPhotos() }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 4)
@@ -986,6 +1020,7 @@ struct ConsoleProfilesView: View {
 
     private func chooseSwatch(_ index: Int) {
         guard swatches.indices.contains(index) else { return }
+        ConsoleSounds.play(.select)
         withAnimation(.easeOut(duration: 0.15)) { swatchIndex = index }
         // Recolour the icon already chosen, so the editor's preview follows.
         if let icon = draftIcon {
@@ -995,6 +1030,7 @@ struct ConsoleProfilesView: View {
 
     private func chooseIcon(_ index: Int) {
         guard firmwareIcons.indices.contains(index) else { return }
+        ConsoleSounds.play(.select)
         let icon = firmwareIcons[index].icon
         iconFocus = index
         draftIcon = icon
@@ -1007,6 +1043,7 @@ struct ConsoleProfilesView: View {
     private func handle(_ event: MenuNavigation) {
         if nameFieldFocused {
             // Only a tapped hint can arrive while typing: it ends editing.
+            ConsoleSounds.play(.close)
             nameFieldFocused = false
             return
         }
@@ -1024,8 +1061,10 @@ struct ConsoleProfilesView: View {
     private func handlePicker(_ event: MenuNavigation) {
         guard let profiles else {
             switch event {
-            case .cancel: onClose()
-            case .confirm: loadProfiles()
+            case .cancel:
+                ConsoleSounds.play(.back)
+                onClose()
+            case .confirm: retryLoad()
             default: break
             }
             return
@@ -1039,11 +1078,13 @@ struct ConsoleProfilesView: View {
         case .confirm:
             activatePicker(pickerFocus)
         case .options:
-            if let account = focusedAccount { openOptions(for: account) }
+            if let account = focusedAccount { openOptions(for: account) } else { ConsoleSounds.play(.bump) }
         case .cancel:
+            ConsoleSounds.play(.back)
             onClose()
         case .up, .down:
-            break
+            // One row: up and down are its edges.
+            ConsoleSounds.play(.bump)
         }
     }
 
@@ -1060,7 +1101,7 @@ struct ConsoleProfilesView: View {
         case .confirm:
             activateEditor(editorFocus)
         case .cancel:
-            closeEditor()
+            cancelEditor()
         case .options:
             break
         }
@@ -1089,6 +1130,7 @@ struct ConsoleProfilesView: View {
         case .confirm:
             chooseSwatch(swatchFocus)
         case .cancel:
+            ConsoleSounds.play(.back)
             backToEditor()
         case .options:
             break
@@ -1099,7 +1141,10 @@ struct ConsoleProfilesView: View {
         let count = firmwareIcons.count
         let columns = max(gridColumns, 1)
         guard count > 0 else {
-            if case .cancel = event { backToEditor() }
+            if case .cancel = event {
+                ConsoleSounds.play(.back)
+                backToEditor()
+            }
             return
         }
         switch event {
@@ -1125,6 +1170,7 @@ struct ConsoleProfilesView: View {
         case .confirm:
             chooseIcon(iconFocus)
         case .cancel:
+            ConsoleSounds.play(.back)
             backToEditor()
         case .options:
             break
@@ -1142,15 +1188,21 @@ struct ConsoleProfilesView: View {
     private func bump(_ direction: CGFloat) {
         bumpDirection = direction < 0 ? -1 : 1
         bumpCount += 1
+        ConsoleSounds.play(.bump)
     }
 
-    private func presentPanel(_ request: ConsolePanelRequest) {
+    /// Error panels pass `.error` instead of `.open`.
+    private func presentPanel(_ request: ConsolePanelRequest, sound: ConsoleSound = .open) {
+        ConsoleSounds.play(sound)
         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { panel = request }
     }
 
     private func showError(_ message: String) {
         presentPanel(ConsolePanelRequest(title: "Users", subtitle: message,
-                                         actions: [ConsoleAction("OK", "checkmark", id: "profiles.error.ok") {}]))
+                                         actions: [ConsoleAction("OK", "checkmark", id: "profiles.error.ok") {
+                                             ConsoleSounds.play(.close)
+                                         }]),
+                     sound: .error)
     }
 }
 

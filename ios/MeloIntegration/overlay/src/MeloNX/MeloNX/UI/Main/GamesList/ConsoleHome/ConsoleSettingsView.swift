@@ -267,7 +267,10 @@ struct ConsoleSettingsView: View {
         .sheet(item: $sheet, onDismiss: { MainViewController.reclaimControllerInput() }) { item in
             sheetContent(item)
         }
-        .fullScreenCover(isPresented: $showingLayoutEditor, onDismiss: { MainViewController.reclaimControllerInput() }) {
+        .fullScreenCover(isPresented: $showingLayoutEditor, onDismiss: {
+            ConsoleSounds.play(.close)
+            MainViewController.reclaimControllerInput()
+        }) {
             ControllerView(controller: VirtualControllerManager.shared, isEditing: true, gameId: nil)
         }
         .onAppear { appear() }
@@ -354,7 +357,7 @@ struct ConsoleSettingsView: View {
         switch item {
         case .mapping(let controllerId, let playerIndex):
             if let controller = controllerManager.controllerAndIndexForString(controllerId)?.0 {
-                ControllerMappingView(controller: controller, playerIndex: playerIndex, consoleClose: { sheet = nil })
+                ControllerMappingView(controller: controller, playerIndex: playerIndex, consoleClose: { closeSheet() })
                     .environmentObject(ryujinxController)
             } else {
                 missingControllerSheet
@@ -362,15 +365,15 @@ struct ConsoleSettingsView: View {
         case .keyboard:
             KeyboardConfigView()
                 .environmentObject(ryujinxController)
-                .consoleSheetBack { sheet = nil }
+                .consoleSheetBack { closeSheet() }
         case .appIcon:
             AppIconSwitcherView()
                 .environmentObject(ryujinxController)
-                .consoleSheetBack { sheet = nil }
+                .consoleSheetBack { closeSheet() }
         case .memoryTest:
             RamLimitTestView()
                 .environmentObject(ryujinxController)
-                .consoleSheetBack { sheet = nil }
+                .consoleSheetBack { closeSheet() }
         }
     }
 
@@ -383,7 +386,7 @@ struct ConsoleSettingsView: View {
                 .font(.system(size: 17, weight: .medium, design: .rounded))
                 .foregroundStyle(palette.ink)
             Button {
-                sheet = nil
+                closeSheet()
             } label: {
                 ConsoleHint(symbol: "b.circle.fill", text: "Close", size: 15)
             }
@@ -392,7 +395,7 @@ struct ConsoleSettingsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.background.ignoresSafeArea())
-        .consoleSheetBack { sheet = nil }
+        .consoleSheetBack { closeSheet() }
     }
 
     // MARK: Controller and touch input
@@ -414,9 +417,12 @@ struct ConsoleSettingsView: View {
             moveCategory(to: index - 1, in: order)
         case .down:
             moveCategory(to: index + 1, in: order)
-        case .right, .confirm:
+        case .right:
             enterContent(rows)
+        case .confirm:
+            enterContent(rows, sound: .select)
         case .cancel:
+            ConsoleSounds.play(.back)
             onClose()
         case .left, .options:
             bump()
@@ -436,11 +442,13 @@ struct ConsoleSettingsView: View {
         }
     }
 
-    private func enterContent(_ rows: [ConsoleRow]) {
+    /// Right only moves the cursor (the focus tick); A also plays .select.
+    private func enterContent(_ rows: [ConsoleRow], sound: ConsoleSound? = nil) {
         guard rows.contains(where: { $0.isFocusable }) else {
             bump()
             return
         }
+        if let sound { ConsoleSounds.play(sound) }
         let target = ConsoleFocus.clamp(focus, in: rows)
         withAnimation(cursorAnimation) {
             focus = target
@@ -450,6 +458,7 @@ struct ConsoleSettingsView: View {
 
     private func handleContent(_ event: MenuNavigation, rows: [ConsoleRow]) {
         guard !rows.isEmpty else {
+            ConsoleSounds.play(.back)
             if controllersOnly { onClose() } else { withAnimation(cursorAnimation) { zone = .rail } }
             return
         }
@@ -477,6 +486,7 @@ struct ConsoleSettingsView: View {
         case .confirm:
             activate(row)
         case .cancel:
+            ConsoleSounds.play(.back)
             if controllersOnly { onClose() } else { withAnimation(cursorAnimation) { zone = .rail } }
         case .options:
             showDetail(row)
@@ -500,11 +510,20 @@ struct ConsoleSettingsView: View {
     }
 
     private func activate(_ row: ConsoleRow) {
+        var wasOn: Bool?
+        if case .toggle(let isOn) = row.kind { wasOn = isOn.wrappedValue }
         guard row.activate() else {
             bump()
             return
         }
-        if case .toggle = row.kind { adjustCounter += 1 }
+        if let wasOn {
+            // Played after the change: turning Menu Sounds off is silent, turning it on is heard.
+            ConsoleSounds.play(wasOn ? .toggleOff : .toggleOn)
+            adjustCounter += 1
+        } else {
+            // Rows that opened a panel or sheet already played .open; the debounce drops this then.
+            ConsoleSounds.play(.select)
+        }
     }
 
     private func showDetail(_ row: ConsoleRow) {
@@ -547,11 +566,25 @@ struct ConsoleSettingsView: View {
     }
 
     private func bump() {
+        ConsoleSounds.play(.bump)
         bumpCounter += 1
     }
 
-    private func presentPanel(_ request: ConsolePanelRequest) {
+    /// Panels play .open, or .error when they report a failure.
+    private func presentPanel(_ request: ConsolePanelRequest, sound: ConsoleSound = .open) {
+        ConsoleSounds.play(sound)
         withAnimation(ConsoleMotion.page(reduceMotion: reduceMotion)) { panel = request }
+    }
+
+    /// Sheets are pop-ups too: .open when shown, .close when B or Close dismisses them.
+    private func openSheet(_ item: ConsoleSettingsSheet) {
+        ConsoleSounds.play(.open)
+        sheet = item
+    }
+
+    private func closeSheet() {
+        ConsoleSounds.play(.close)
+        sheet = nil
     }
 
     /// Passed to ConsoleRow.choice so its option list opens as a console panel.
@@ -871,13 +904,14 @@ struct ConsoleSettingsView: View {
         if controllerManager.selectedControllers.isEmpty {
             rows.append(.link("controllers.keyboard", "Map Keyboard", symbol: "keyboard",
                               detail: "Choose which keys press each button.") {
-                sheet = .keyboard
+                openSheet(.keyboard)
             })
         }
 
         rows.append(.header("controllers.onscreen.header", "Global On-Screen Controller"))
         rows.append(.link("controllers.layout", "Edit Layout", symbol: "formfitting.gamecontroller",
                           detail: "Move and resize the on-screen controller's buttons for every game.") {
+            ConsoleSounds.play(.open)
             showingLayoutEditor = true
         })
 
@@ -910,7 +944,7 @@ struct ConsoleSettingsView: View {
     private func openPlayerOptions(controllerId: String, controller: BaseController, index: Int) {
         let actions: [ConsoleAction] = [
             ConsoleAction("Controller Settings", "slider.horizontal.3") {
-                sheet = .mapping(controllerId: controllerId, playerIndex: index)
+                openSheet(.mapping(controllerId: controllerId, playerIndex: index))
             },
             ConsoleAction("Remove", "xmark.circle", destructive: true) {
                 guard controllerManager.selectedControllers.contains(controllerId) else { return }
@@ -983,7 +1017,7 @@ struct ConsoleSettingsView: View {
         rows.append(.toggle("interface.homesounds", "Menu Sounds", symbol: "speaker.wave.2.fill",
                             isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true },
                                           set: { UserDefaults.standard.set($0, forKey: "consoleHomeSounds") }),
-                            detail: "Plays a short tick when the cursor moves on the console home. Follows the silent switch."))
+                            detail: "Plays short sounds in the console menus when the cursor moves, a choice is made, a panel opens or closes and a game starts. Follows the silent switch."))
 
         rows.append(.header("interface.library.header", "Library"))
         let airplayLayout: Binding<CardType> = native.airplayCard(CardType.carousel).projectedValue
@@ -1008,7 +1042,7 @@ struct ConsoleSettingsView: View {
                             detail: "Uses Location to keep the app in the background. Does NOT track or store any data."))
         rows.append(.link("interface.appicon", "App Icon Switcher", symbol: "app.badge",
                           detail: "Choose the app's Home Screen icon.") {
-            sheet = .appIcon
+            openSheet(.appIcon)
         })
         return rows
     }
@@ -1101,7 +1135,7 @@ struct ConsoleSettingsView: View {
 
     private func confirmRemoveFolder(_ bookmark: Data, name: String) {
         let actions: [ConsoleAction] = [
-            ConsoleAction("Cancel", "xmark") {},
+            ConsoleAction("Cancel", "xmark") { ConsoleSounds.play(.close) },
             ConsoleAction("Remove Folder", "folder.badge.minus", destructive: true) {
                 romFolders.bookmarks.removeAll(where: { $0 == bookmark })
                 ryujinxController.loadGames()
@@ -1114,24 +1148,29 @@ struct ConsoleSettingsView: View {
 
     /// The document picker is UIKit; the page stops listening until it reports back.
     private func importROMFolder() {
+        ConsoleSounds.play(.open)
         importing = true
         FileImporterManager.shared.importFiles(types: [.folder]) { result in
             importing = false
-            if case .success(let urls) = result {
-                let added = urls.filter { romFolders.addFolder(url: $0) }
-                if !added.isEmpty { ryujinxController.loadGames() }
-                if added.count != urls.count {
-                    presentPanel(ConsolePanelRequest(title: "Could not add folder",
-                        subtitle: "Check that the folder is available in Files.",
-                        actions: [ConsoleAction("OK", "checkmark") {}]))
-                }
+            guard case .success(let urls) = result, !urls.isEmpty else {
+                ConsoleSounds.play(.close)
+                return
+            }
+            let added = urls.filter { romFolders.addFolder(url: $0) }
+            if !added.isEmpty { ryujinxController.loadGames() }
+            if added.count != urls.count {
+                presentPanel(ConsolePanelRequest(title: "Could not add folder",
+                    subtitle: "Check that the folder is available in Files.",
+                    actions: [ConsoleAction("OK", "checkmark") {}]), sound: .error)
+            } else {
+                ConsoleSounds.play(.select)
             }
         }
     }
 
     private func confirmClearShaderCache() {
         let actions: [ConsoleAction] = [
-            ConsoleAction("Cancel", "xmark") {},
+            ConsoleAction("Cancel", "xmark") { ConsoleSounds.play(.close) },
             ConsoleAction("Delete", "trash.fill", destructive: true, keepsPanel: true) {
                 ryujinxController.clearShaderCache(nil, withConfirmation: false)
                 presentPanel(ConsolePanelRequest(title: "Shader Cache Deleted",
@@ -1230,7 +1269,7 @@ struct ConsoleSettingsView: View {
             rows.append(.header("advanced.systeminfo.header", "System Info"))
             rows.append(.link("advanced.memorytester", "Memory Limit Tester", symbol: "gauge.with.dots.needle.bottom.50percent",
                               detail: "Tests the memory limit of your device by allocating RAM until the app crashes; opening it again afterwards shows the result.") {
-                sheet = .memoryTest
+                openSheet(.memoryTest)
             })
         } else {
             rows.append(.header("advanced.systeminfo.header", "System Info"))
@@ -1391,12 +1430,15 @@ struct ConsoleSettingsView: View {
 
     private func confirmRemoveGameSettings(_ game: GameInfo) {
         let actions: [ConsoleAction] = [
-            ConsoleAction("Cancel", "xmark") {},
+            ConsoleAction("Cancel", "xmark") { ConsoleSounds.play(.close) },
             ConsoleAction("Remove Game Settings", "trash.fill", destructive: true) {
                 // Same as PerGameSettingsView's Remove button.
                 if ryujinxController.removePerGameConfig(game.titleId) {
                     native.reset()
+                    ConsoleSounds.play(.select)
                     onClose()
+                } else {
+                    ConsoleSounds.play(.error)
                 }
             },
         ]
