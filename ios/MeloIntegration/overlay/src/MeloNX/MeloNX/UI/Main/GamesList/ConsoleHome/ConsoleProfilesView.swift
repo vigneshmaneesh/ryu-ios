@@ -660,10 +660,11 @@ struct ConsoleProfilesView: View {
         if account == nil {
             // A new user starts with a firmware icon so a controller can create one straight away.
             loadIconsIfNeeded()
-            if let icon = firmwareIcons.randomElement()?.icon {
-                draftIcon = icon
-                draftImage = composed(icon, swatch: swatchIndex)
-            }
+            // Without readable firmware icons, start from a plain silhouette so Create still works;
+            // the colour swatches recolour it and Photos can replace it.
+            let icon = firmwareIcons.randomElement()?.icon ?? Self.placeholderIcon
+            draftIcon = icon
+            draftImage = composed(icon, swatch: swatchIndex)
         }
         editorFocus = account == nil ? 1 : 0
         mode = .editor
@@ -771,25 +772,41 @@ struct ConsoleProfilesView: View {
         guard !iconsLoaded else { return }
         iconsLoaded = true
         // Without firmware there are no icons to read; the grid shows its install-firmware message.
-        let controller = RyujinxController.shared
-        guard controller.firmwareInstalled else {
+        // Each firmware version read rescans the installed firmware, so read it once.
+        let version = RyujinxController.shared.firmwareVersion
+        guard !version.isEmpty else {
             firmwareIcons = []
             return
         }
         // Decoding the full icon set is slow, so it is kept for the app session per firmware version.
-        if let cached = Self.iconCache, cached.version == controller.firmwareVersion {
+        if let cached = Self.iconCache, cached.version == version {
             firmwareIcons = cached.icons
             return
         }
         let icons = Ryujinx.getFirmwareIcons()
         firmwareIcons = icons
-        if !icons.isEmpty { Self.iconCache = (controller.firmwareVersion, icons) }
+        if !icons.isEmpty { Self.iconCache = (version, icons) }
     }
+
+    /// A grey silhouette on a clear 256-point square, the size of a firmware icon.
+    private static let placeholderIcon: UIImage = {
+        let size = CGSize(width: 256, height: 256)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let config = UIImage.SymbolConfiguration(pointSize: 150, weight: .regular)
+            guard let symbol = UIImage(systemName: "person.fill", withConfiguration: config)?
+                .withTintColor(UIColor(white: 0.38, alpha: 1), renderingMode: .alwaysOriginal) else { return }
+            let origin = CGPoint(x: (size.width - symbol.size.width) / 2, y: (size.height - symbol.size.height) / 2 + 12)
+            symbol.draw(in: CGRect(origin: origin, size: symbol.size))
+        }
+    }()
 
     /// AvatarGridView's composition: the firmware icon drawn over the chosen background colour.
     private func composed(_ icon: UIImage, swatch index: Int) -> UIImage {
         let list = swatches
-        guard list.indices.contains(index) else { return icon }
+        guard list.indices.contains(index), icon.size.width > 0, icon.size.height > 0 else { return icon }
         return icon.withBackground(color: list[index].color) ?? icon
     }
 

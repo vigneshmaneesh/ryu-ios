@@ -155,12 +155,15 @@ struct ConsoleSettingsView: View {
     @State private var importing = false
     @State private var bumpCounter = 0
     @State private var adjustCounter = 0
+    /// appear() runs again when a full-screen cover (the layout editor) closes; keep the cursor then.
+    @State private var didAppear = false
     @Namespace private var cursorSpace
 
     init(scope: ConsoleSettingsScope = .global, controllersOnly: Bool = false, onClose: @escaping () -> Void) {
         self.scope = scope
         self.controllersOnly = controllersOnly && scope == .global
         self.onClose = onClose
+        _zone = State(initialValue: self.controllersOnly ? .content : .rail)
         switch scope {
         case .global:
             _native = StateObject(wrappedValue: NativeSettingsManager.shared)
@@ -219,7 +222,7 @@ struct ConsoleSettingsView: View {
         case .game(let game):
             let titleId = game.titleId
             return Binding<Options>(
-                get: { ryujinxController.perSettings[titleId] ?? .init(inputPath: "") },
+                get: { ryujinxController.perSettings[titleId] ?? .perGameDefaults(from: ryujinxController.settings) },
                 set: {
                     ryujinxController.perSettings[titleId] = $0
                     ryujinxController.schedulePerGameConfigSave(titleId)
@@ -566,6 +569,8 @@ struct ConsoleSettingsView: View {
         case .game(let game):
             ryujinxController.loadPerGameConfig(game.titleId)
         }
+        guard !didAppear else { return }
+        didAppear = true
         zone = controllersOnly ? .content : .rail
         focus = ConsoleFocus.first(in: currentRows)
     }
@@ -965,11 +970,8 @@ struct ConsoleSettingsView: View {
                             detail: "Light or dark menus. Automatic follows your device's appearance setting.",
                             present: present))
 
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            rows.append(.toggle("interface.togglegreen", "Toggle Color Green when ON", symbol: "arrow.clockwise",
-                                isOn: native.toggleGreen.projectedValue,
-                                detail: "Makes all enabled options show in green."))
-        }
+        // Library View and Toggle Color Green only change the classic Library and Settings tabs, which the
+        // console home replaces; they stay in the classic Settings.
         rows.append(.toggle("interface.disabletouch", "Disable Touch", symbol: "hand.point.up.left.fill",
                             isOn: native.disableTouch.projectedValue,
                             detail: "Disables the touch screen (not the virtual controller)."))
@@ -984,13 +986,6 @@ struct ConsoleSettingsView: View {
                             detail: "Plays a short tick when the cursor moves on the console home. Follows the silent switch."))
 
         rows.append(.header("interface.library.header", "Library"))
-        let cardLayout: Binding<CardType> = native.cardLayout(CardType.card).projectedValue
-        let cardOptions: [(value: CardType, label: String)] = CardType.allCases.map { (value: $0, label: $0.consoleLabel) }
-        rows.append(.choice("interface.libraryview", "Library View", symbol: "square.grid.2x2",
-                            selection: cardLayout, options: cardOptions,
-                            detail: "How the classic library lists your games.",
-                            present: present))
-
         let airplayLayout: Binding<CardType> = native.airplayCard(CardType.carousel).projectedValue
         let airplayOptions: [(value: CardType, label: String)] = CardType.airplayCases.map { (value: $0, label: $0.consoleLabel) }
         rows.append(.choice("interface.airplayview", "AirPlay Library View", symbol: "airplayvideo",
@@ -1002,7 +997,7 @@ struct ConsoleSettingsView: View {
         let sortOptions: [(value: GameSort, label: String)] = GameSort.allCases.map { (value: $0, label: $0.displayName) }
         rows.append(.choice("interface.sort", "Library Sort", symbol: "arrow.up.arrow.down",
                             selection: sort, options: sortOptions,
-                            detail: "The order games are listed in.",
+                            detail: "The order of All Games (View More) and the AirPlay library.",
                             present: present,
                             didChange: { ryujinxController.sortGames() }))
 
@@ -1043,12 +1038,23 @@ struct ConsoleSettingsView: View {
         }
 
         rows.append(.toggle("network.internet", "Guest Internet Access / LAN Mode", symbol: "wifi.router.fill",
-                            isOn: config.enableInternetAccess,
+                            isOn: lanToggle(config.enableInternetAccess),
                             detail: "Allows the emulated app to connect to the Internet. LAN mode games can connect across devices on the same network, including real consoles. Does NOT connect to official online services. May cause crashes in some games. Leave OFF if unsure."))
         rows.append(.toggle("network.ldnmitm", "ldn_mitm", symbol: "ipad.sizes",
-                            isOn: config.ldnMitm,
-                            detail: "Modifies local wireless to function as LAN, allowing same-network connections with other Ryujinx instances and modded consoles with ldn_mitm installed. All players must be on the same game version. Leave OFF if unsure."))
+                            isOn: lanToggle(config.ldnMitm),
+                            detail: "Modifies local wireless to function as LAN, allowing same-network connections with other Ryujinx instances and modded consoles with ldn_mitm installed. All players must be on the same game version and Wi-Fi network, and every other player must use ldn_mitm too. Allow Local Network access when iOS asks. Leave OFF if unsure."))
         return rows
+    }
+
+    /// Turning LAN play on asks for iOS's Local Network permission now rather than mid-game.
+    private func lanToggle(_ binding: Binding<Bool>) -> Binding<Bool> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: { isOn in
+                binding.wrappedValue = isOn
+                if isOn { LocalNetworkAccess.request() }
+            }
+        )
     }
 
     /// Same as SettingsView.selectedNetworkInterfaceId.

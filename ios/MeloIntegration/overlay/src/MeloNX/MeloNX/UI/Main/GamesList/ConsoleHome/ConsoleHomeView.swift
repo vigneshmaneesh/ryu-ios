@@ -63,7 +63,6 @@ struct ConsoleHomeView<GameMenu: View>: View {
     @State private var jitReady = false
     /// The JIT button asked the enabler for JIT and the answer is not in yet.
     @State private var jitRequestedHere = false
-    @Environment(\.scenePhase) private var scenePhase
 
     /// The cursor's quick, lightly damped glide between tiles and dock buttons.
     private var cursorSpring: Animation {
@@ -186,8 +185,9 @@ struct ConsoleHomeView<GameMenu: View>: View {
         .onChange(of: isActive) { _, active in
             if active { loadProfile() }
         }
-        // Re-checks when the home becomes active again, e.g. after returning from the JIT enabler.
-        .task(id: isActive && scenePhase == .active) { await watchJIT() }
+        // The app uses the UIKit lifecycle, so SwiftUI's scenePhase is not relied on: the loop simply
+        // pauses while the app is suspended (e.g. in the JIT enabler) and checks again on return.
+        .task(id: isActive) { await watchJIT() }
     }
 
     // MARK: JIT
@@ -195,7 +195,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
     /// Polls until JIT becomes active, the same check the JIT launch page uses. Once active it stays active
     /// for the rest of the app session, so the loop ends there.
     private func watchJIT() async {
-        guard isActive, scenePhase == .active else { return }
+        guard isActive else { return }
         var checks = 0
         while !Task.isCancelled {
             let ready = jitEnabled()
@@ -206,13 +206,16 @@ struct ConsoleHomeView<GameMenu: View>: View {
                 jitRequestedHere = false
                 return
             }
-            // Count only checks made since the button asked, so a long-open home does not reset it at once.
-            checks = jitRequestedHere ? checks + 1 : 0
-            // Back from the enabler without JIT: forget the request, so the next game launch asks again
-            // by itself instead of waiting for Retry on the JIT page.
+            // Count only foreground checks made since the button asked, so neither a long-open home nor
+            // the trip to the enabler counts against it.
+            let foreground = UIApplication.shared.applicationState == .active
+            checks = jitRequestedHere && foreground ? checks + 1 : 0
+            // Still no JIT 5 seconds after asking (the enabler is missing, or came back without JIT):
+            // forget the request, so the next game launch asks again by itself, and say so.
             if jitRequestedHere && checks >= 5 {
                 jitRequestedHere = false
                 jitSessionState.activationFailed()
+                if isActive { openPanel(.jit) }
             }
             try? await Task.sleep(for: .seconds(1))
         }
@@ -623,7 +626,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case .confirmDelete(let game): "Delete \(game.titleName)?"
         case .confirmClearShaders(let game): "Clear \(game.titleName)'s shader cache?"
         case .system: ryujinxController.firmwareInstallState.isInstalling ? "Installing Firmware\u{2026}" : "System"
-        case .jit: jitReady ? "JIT Is Active" : "No JIT Enabler"
+        case .jit: jitReady ? "JIT Is Active" : (jitProvider == .disabled ? "No JIT Enabler" : "JIT Not Enabled")
         }
     }
 
@@ -641,9 +644,10 @@ struct ConsoleHomeView<GameMenu: View>: View {
             if ryujinxController.firmwareInstalled { return "Firmware \(ryujinxController.firmwareVersion)" }
             return "No firmware installed"
         case .jit:
-            return jitReady
-                ? "Games start straight away without waiting for JIT. It stays active until the app is closed."
-                : "Choose a JIT enabler in Settings > System, or enable JIT manually, then return here."
+            if jitReady { return "Games start straight away without waiting for JIT. It stays active until the app is closed." }
+            if jitProvider == .disabled { return "Choose a JIT enabler in Settings > System, or enable JIT manually, then return here." }
+            if jitProvider == .trollstore { return "Couldn't get JIT from TrollStore. Check that it is installed, then try again." }
+            return "Couldn't get JIT from \(jitProvider.displayName). Check that it is installed and connected (with its VPN on), then try again."
         }
     }
 
@@ -685,6 +689,13 @@ struct ConsoleHomeView<GameMenu: View>: View {
             ]
         case .jit:
             if jitReady { return [ConsoleAction("OK", "checkmark") {}] }
+            if jitProvider != .disabled {
+                return [
+                    ConsoleAction("Try Again", "arrow.clockwise") { enableJIT() },
+                    ConsoleAction("Open Settings", "gearshape") { openPage(.settings) },
+                    ConsoleAction("Close", "xmark") {},
+                ]
+            }
             return [
                 ConsoleAction("Open Settings", "gearshape") { openPage(.settings) },
                 ConsoleAction("Close", "xmark") {},

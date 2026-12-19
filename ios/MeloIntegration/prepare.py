@@ -333,6 +333,12 @@ enum RyuBuildInfo {{
             Dictionary<string, byte[]> avatars;
             try
             {
+                // Nothing reads the installed firmware's content entries until a game, the firmware
+                // version or an install does, so in a fresh session the avatar archive is not listed yet.
+                if (string.IsNullOrEmpty(_contentManager.GetInstalledContentPath(0x010000000000080A, StorageId.BuiltInSystem, NcaContentType.Data)))
+                {
+                    _contentManager.LoadEntries();
+                }
                 avatars = AvatarLoader.LoadAvatars(_contentManager, _virtualFileSystem);
             }
             catch (Exception ex)
@@ -341,6 +347,50 @@ enum RyuBuildInfo {{
                 return new AvatarArray { Count = 0, Avatars = null };
             }
 ''')
+    # The other account exports: an exception (a failed Profiles.json save, a missing manager) must
+    # not terminate the app. The console Profiles page re-reads the user list to report failures.
+    edit('src/Ryujinx.Library/Library.cs', '''            _accountManager.AddUser(name, image);
+        }''', '''            try
+            {
+                _accountManager.AddUser(name, image);
+            }
+            catch (Exception error)
+            {
+                Console.WriteLine($"[Profiles] Create failed: {error.Message}");
+            }
+        }''')
+    edit('src/Ryujinx.Library/Library.cs', '''            HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
+            _accountManager.DeleteUser(userIdObj);''', '''            try
+            {
+                _accountManager.DeleteUser(new HLE.HOS.Services.Account.Acc.UserId(name));
+            }
+            catch (Exception error)
+            {
+                Console.WriteLine($"[Profiles] Delete failed: {error.Message}");
+            }''')
+    edit('src/Ryujinx.Library/Library.cs', '''            HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
+            _accountManager.CloseUser(userIdObj);''', '''            try
+            {
+                _accountManager.CloseUser(new HLE.HOS.Services.Account.Acc.UserId(name));
+            }
+            catch (Exception error)
+            {
+                Console.WriteLine($"[Profiles] Close failed: {error.Message}");
+            }''')
+    edit('src/Ryujinx.Library/Library.cs', '''        public static void RefreshAccountManager()
+        {
+            _accountManager.Refresh();
+        }''', '''        public static void RefreshAccountManager()
+        {
+            try
+            {
+                _accountManager?.Refresh();
+            }
+            catch (Exception error)
+            {
+                Console.WriteLine($"[Profiles] Refresh failed: {error.Message}");
+            }
+        }''')
     bridge = swift + 'Core/Ryujinx.swift'
     edit(bridge, '''        let avatarArray = self.avatars
         let count = Int(avatarArray.Count)
@@ -348,9 +398,350 @@ enum RyuBuildInfo {{
         defer { free_avatars(avatarArray) }
         let count = Int(avatarArray.Count)
 ''')
+    # An icon that does not decode would be an empty UIImage, and drawing one over a colour fails.
+    edit(bridge, '                result.append(Avatar(icon: image ?? UIImage(), name: filename))\n',
+         '                if let image, image.size.width > 0, image.size.height > 0 {\n'
+         '                    result.append(Avatar(icon: image, name: filename))\n'
+         '                }\n')
+    edit(bridge, '''                let imagePtr = bufferpointer.baseAddress!.assumingMemoryBound(to: UInt8.self)
+''', '''                guard let base = bufferpointer.baseAddress else { return }
+                let imagePtr = base.assumingMemoryBound(to: UInt8.self)
+''')
+    # (Upstream's blank lines carry 8 spaces; they are spelled out to keep this file free of trailing spaces.)
+    edit(swift + 'UI/Main/Accounts/AvatarGridView.swift', '\n'.join([
+        '    func withBackground(color: UIColor) -> UIImage? {',
+        '        let rect = CGRect(origin: .zero, size: size)',
+        ' ' * 8,
+        '        UIGraphicsBeginImageContextWithOptions(size, false, scale)',
+        '        guard let context = UIGraphicsGetCurrentContext() else { return nil }',
+        ' ' * 8,
+        '        context.setFillColor(color.cgColor)',
+        '        context.fill(rect)',
+        ' ' * 8,
+        '        draw(in: rect)',
+        ' ' * 8,
+        '        let result = UIGraphicsGetImageFromCurrentImageContext()',
+        '        UIGraphicsEndImageContext()',
+        '        return result',
+        '    }']), '''    func withBackground(color: UIColor) -> UIImage? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        let rect = CGRect(origin: .zero, size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            color.setFill()
+            context.fill(rect)
+            draw(in: rect)
+        }
+    }''')
     edit(bridge, '@_silgen_name("get_avatars")\nfileprivate func get_avatars() -> AvatarArrayC\n',
          '@_silgen_name("get_avatars")\nfileprivate func get_avatars() -> AvatarArrayC\n\n'
          '@_silgen_name("free_avatars")\nfileprivate func free_avatars(_ avatars: AvatarArrayC)\n')
+
+def apply_ldn_unicast_discovery(swift):
+    """ldn_mitm finds games by UDP broadcast, which iOS only allows with Apple's managed multicast
+    entitlement (not available to sideloaded apps). On iOS, scans and a hosted game's announcements
+    are also sent as unicast to every address in the local subnet (at most a /24). Desktop ldn_mitm
+    answers a unicast Scan to its sender and keeps any ScanResponse it receives, so no change is
+    needed on the other side. Other platforms are unchanged."""
+    ldn = 'src/Ryujinx.HLE/HOS/Services/Ldn/UserServiceCreator/LdnMitm/'
+    edit(ldn + 'Proxy/LdnProxyUdpServer.cs', '''            OptionSendBufferSize = LanProtocol.TxBufferSizeMax;
+
+            Start();''', '''            OptionSendBufferSize = LanProtocol.TxBufferSizeMax;
+
+            try
+            {
+                Start();
+            }
+            catch
+            {
+                // A failed bind must not leave this half-built server subscribed to the protocol.
+                Socket?.Dispose();
+                Dispose();
+                throw;
+            }''')
+    edit(ldn + 'Proxy/LdnProxyUdpServer.cs', '''        public bool SendPacketAsync(EndPoint endpoint, byte[] data)
+        {''', '''        /// Sends one datagram to each endpoint from the bound socket (so replies come back to this
+        /// server). Unreachable hosts are expected and skipped quietly.
+        public int SendUnicast(IPEndPoint[] endpoints, byte[] data)
+        {
+            Socket socket = Socket;
+            if (socket == null || !IsStarted)
+            {
+                return 0;
+            }
+
+            int sent = 0;
+            foreach (IPEndPoint endpoint in endpoints)
+            {
+                try
+                {
+                    if (socket.SendTo(data, endpoint) == data.Length)
+                    {
+                        sent++;
+                    }
+                }
+                catch (SocketException)
+                {
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+            }
+
+            return sent;
+        }
+
+        public bool SendPacketAsync(EndPoint endpoint, byte[] data)
+        {''')
+    edit(ldn + 'LanProtocol.cs', '''        public int SendBroadcast(ILdnSocket s, LanPacketType type, int port)
+        {''', '''        public int SendUnicast(LdnProxyUdpServer s, LanPacketType type, byte[] data, IPEndPoint[] endPoints)
+        {
+            return s.SendUnicast(endPoints, PreparePacket(type, data));
+        }
+
+        public int SendBroadcast(ILdnSocket s, LanPacketType type, int port)
+        {''')
+    d = ldn + 'LanDiscovery.cs'
+    edit(d, '''        private readonly AutoResetEvent _apConnected = new(false);
+''', '''        private readonly AutoResetEvent _apConnected = new(false);
+
+        private const int AdvertiseIntervalMs = 1000;
+        /// iOS only: every other address in the local subnet, for unicast discovery.
+        private readonly IPEndPoint[] _unicastPeers;
+        /// The real subnet is wider than the /24 that unicast covers, so scans also try broadcast.
+        private readonly bool _wideSubnet;
+        private Timer _advertiseTimer;
+''')
+    edit(d, '''        private static NetworkInfo GetEmptyNetworkInfo()
+        {''', '''        // Every host address in the local subnet except our own, capped to the local /24.
+        private static IPEndPoint[] GetUnicastPeers(IPAddress address, IPAddress mask)
+        {
+            byte[] a = address.GetAddressBytes();
+            byte[] m = mask.GetAddressBytes();
+            if (a.Length != 4 || m.Length != 4)
+            {
+                return [];
+            }
+
+            uint ip = (uint)(a[0] << 24 | a[1] << 16 | a[2] << 8 | a[3]);
+            uint netmask = (uint)(m[0] << 24 | m[1] << 16 | m[2] << 8 | m[3]);
+            if (netmask < 0xFFFFFF00)
+            {
+                netmask = 0xFFFFFF00;
+            }
+
+            uint network = ip & netmask;
+            uint broadcast = network | ~netmask;
+            List<IPEndPoint> peers = [];
+            for (uint host = network + 1; host < broadcast; host++)
+            {
+                if (host != ip)
+                {
+                    peers.Add(new IPEndPoint(new IPAddress(new[] { (byte)(host >> 24), (byte)(host >> 16), (byte)(host >> 8), (byte)host }), DefaultPort));
+                }
+            }
+
+            return peers.ToArray();
+        }
+
+        private static NetworkInfo GetEmptyNetworkInfo()
+        {''')
+    edit(d, '''            LocalBroadcastAddr = GetBroadcastAddress(ipAddress, ipv4Mask);
+''', '''            LocalBroadcastAddr = GetBroadcastAddress(ipAddress, ipv4Mask);
+            _unicastPeers = OperatingSystem.IsIOS() ? GetUnicastPeers(ipAddress, ipv4Mask) : [];
+            byte[] maskBytes = ipv4Mask.GetAddressBytes();
+            _wideSubnet = maskBytes.Length == 4 && maskBytes[2] != 0xFF;
+            if (_unicastPeers.Length != 0)
+            {
+                Logger.Info?.PrintMsg(LogClass.ServiceLdn, $"LanDiscovery: unicast discovery across {_unicastPeers.Length} subnet addresses");
+            }
+''')
+    # Binding to the broadcast address may fail on iOS; ldn_mitm must still start on the local address.
+    edit(d, '''                    _udp2 = new LdnProxyUdpServer(_protocol, LocalBroadcastAddr, DefaultPort);
+''', '''                    try
+                    {
+                        _udp2 = new LdnProxyUdpServer(_protocol, LocalBroadcastAddr, DefaultPort);
+                    }
+                    catch (Exception ex) when (OperatingSystem.IsIOS())
+                    {
+                        Logger.Warning?.PrintMsg(LogClass.ServiceLdn, $"Broadcast listener unavailable, using unicast discovery: {ex.Message}");
+                        _udp2 = null;
+                    }
+''')
+    edit(d, '''            _udp.ClearScanResults();
+
+            if (_protocol.SendBroadcast(_udp, LanPacketType.Scan, DefaultPort) < 0)
+            {
+                return [];
+            }
+''', '''            LdnProxyUdpServer udp = _udp;
+            if (udp == null)
+            {
+                return [];
+            }
+
+            udp.ClearScanResults();
+
+            if (_unicastPeers.Length != 0)
+            {
+                // Hosts answer a unicast Scan with a ScanResponse to this socket.
+                _protocol.SendUnicast(udp, LanPacketType.Scan, [], _unicastPeers);
+                if (_wideSubnet)
+                {
+                    // Quietly: where iOS blocks broadcast, the async path would log an error every scan.
+                    _protocol.SendUnicast(udp, LanPacketType.Scan, [], [new IPEndPoint(LocalBroadcastAddr, DefaultPort)]);
+                }
+            }
+            else if (_protocol.SendBroadcast(udp, LanPacketType.Scan, DefaultPort) < 0)
+            {
+                return [];
+            }
+''')
+    edit(d, "            foreach (KeyValuePair<ulong, NetworkInfo> item in _udp.GetScanResults())",
+         "            foreach (KeyValuePair<ulong, NetworkInfo> item in udp.GetScanResults())")
+    edit(d, '''            NetworkInfo.Ldn.NodeCount++;
+
+            _parent.InvokeNetworkChange(NetworkInfo, true);
+
+            return true;''', '''            NetworkInfo.Ldn.NodeCount++;
+
+            _parent.InvokeNetworkChange(NetworkInfo, true);
+
+            StartAdvertising();
+
+            return true;''')
+    edit(d, '''        public void DestroyNetwork()
+        {
+''', '''        // Peers that only broadcast their scans never reach an iOS host, so while hosting with free
+        // slots, push the game's ScanResponse to every subnet address; ldn_mitm keeps any it receives.
+        private void StartAdvertising()
+        {
+            if (_unicastPeers.Length == 0)
+            {
+                return;
+            }
+
+            _advertiseTimer?.Dispose();
+            _advertiseTimer = new Timer(_ => AdvertiseOnce(), null, 0, AdvertiseIntervalMs);
+        }
+
+        private void StopAdvertising()
+        {
+            _advertiseTimer?.Dispose();
+            _advertiseTimer = null;
+        }
+
+        private void AdvertiseOnce()
+        {
+            try
+            {
+                LdnProxyUdpServer udp = _udp;
+                if (udp == null || !IsHost)
+                {
+                    return;
+                }
+
+                byte[] info;
+                lock (_lock)
+                {
+                    if (NetworkInfo.Ldn.NodeCount >= NetworkInfo.Ldn.NodeCountMax)
+                    {
+                        return;
+                    }
+
+                    info = SpanHelpers.AsSpan<NetworkInfo, byte>(ref NetworkInfo).ToArray();
+                }
+
+                _protocol.SendUnicast(udp, LanPacketType.ScanResponse, info, _unicastPeers);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning?.PrintMsg(LogClass.ServiceLdn, $"LanDiscovery advertise failed: {ex.Message}");
+            }
+        }
+
+        public void DestroyNetwork()
+        {
+            StopAdvertising();
+
+''')
+    edit(d, '''        public void DisconnectAndStop()
+        {
+''', '''        public void DisconnectAndStop()
+        {
+            StopAdvertising();
+
+''')
+    edit(d, '''        public void Dispose()
+        {
+            if (_initialized)''', '''        public void Dispose()
+        {
+            StopAdvertising();
+
+            if (_initialized)''')
+
+    # The LAN interface: prefer Wi-Fi/Ethernet over cellular, VPN tunnels (LocalDevVPN) and
+    # peer-to-peer links, and do not save a fallback over the player's chosen interface.
+    opts = swift + 'Core/Models/Options/Options.swift'
+    edit(opts, '''    interfaces.sort {
+        if $0.name == "en0" { return true }
+        if $1.name == "en0" { return false }
+        return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+    }''', '''    interfaces.sort {
+        let left = lanInterfaceRank($0.name), right = lanInterfaceRank($1.name)
+        if left != right { return left < right }
+        return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+    }''')
+    edit(opts, '''struct IPv4NetworkInterface: Hashable {''', '''/// Lower is a better LAN play interface: en0 (Wi-Fi), other Ethernet, bridges, then cellular,
+/// VPN tunnels and Apple peer-to-peer links, which other players cannot reach.
+func lanInterfaceRank(_ name: String) -> Int {
+    if name == "en0" { return 0 }
+    if name.hasPrefix("en") { return 1 }
+    if name.hasPrefix("bridge") { return 2 }
+    for prefix in ["pdp_ip", "utun", "ipsec", "awdl", "llw", "ap"] where name.hasPrefix(prefix) { return 4 }
+    return 3
+}
+
+struct IPv4NetworkInterface: Hashable {''')
+    edit(opts, '''        let requestedInterfaceId = preferredInterfaceId ?? multiplayerLanInterfaceId
+        let selectedInterface = interfaces.first(where: { $0.name == requestedInterfaceId }) ?? interfaces.first
+''', '''        let requestedInterfaceId = preferredInterfaceId ?? multiplayerLanInterfaceId
+        var matched = interfaces.first(where: { $0.name == requestedInterfaceId })
+        // Older builds saved a cellular fallback when the app started off Wi-Fi. Cellular cannot reach LAN
+        // players, so a saved cellular id loses to Wi-Fi whenever settings resolve without an explicit pick.
+        if preferredInterfaceId == nil, let current = matched, current.name.hasPrefix("pdp_ip"),
+           let lan = interfaces.first, lanInterfaceRank(lan.name) < 4 {
+            matched = nil
+        }
+        let selectedInterface = matched ?? interfaces.first
+''')
+    edit(opts, '''        multiplayerLanInterfaceId = selectedInterface.name
+        multiplayerLanInterfaceAddress = selectedInterface.address''', '''        // Keep the saved choice when it is only missing for now; use the fallback for this session.
+        if matched != nil
+            || (multiplayerLanInterfaceId == "0" && lanInterfaceRank(selectedInterface.name) < 4)
+            || (multiplayerLanInterfaceId.hasPrefix("pdp_ip") && lanInterfaceRank(selectedInterface.name) < 4) {
+            multiplayerLanInterfaceId = selectedInterface.name
+        }
+        multiplayerLanInterfaceAddress = selectedInterface.address''')
+    # Ask for Local Network access before the first game uses the LAN (see LocalNetworkAccess.swift).
+    edit(swift + 'Core/RyujinxController.swift',
+         '        settings.resolveMultiplayerLanInterface(preferredInterfaceId: preferredNetworkInterfaceId)\n',
+         # Resolve the saved choice the way loading does (a stale cellular id loses to Wi-Fi); this
+         # copy is local to the launch, so nothing is saved.
+         '        if settings.multiplayerLanInterfaceId == "0" { settings.multiplayerLanInterfaceId = preferredNetworkInterfaceId }\n'
+         '        settings.resolveMultiplayerLanInterface()\n'
+         '        if settings.ldnMitm || settings.enableInternetAccess {\n'
+         '            LocalNetworkAccess.request(address: settings.multiplayerLanInterfaceAddress,\n'
+         '                                       subnetMask: settings.multiplayerLanInterfaceSubnetMask)\n'
+         '        }\n')
+    # A new per-game settings file keeps the global LAN play choices instead of turning them off.
+    edit(swift + 'UI/Main/Settings/PerGameSettings.swift',
+         '            get: { ryujinxController.perSettings[titleId] ?? .init(inputPath: "") },',
+         '            get: { ryujinxController.perSettings[titleId] ?? .perGameDefaults(from: ryujinxController.settings) },')
+
 
 def apply_ryubing_1411_backports():
     """Game-relevant fixes from Ryubing 1.4.11 that the 1.3.352 pin lacks. 1.4.11 moved HLE
@@ -454,6 +845,7 @@ def prepare(offline=False):
     apply_runtime_overhead(swift)
     apply_live_render_settings(swift)
     apply_console_home(swift)
+    apply_ldn_unicast_discovery(swift)
     # The host menu is revealed only by a narrow top-edge strip above gameplay.
     # Replace the old hide switch, including existing saved values.
     for settings_view in ('UI/Main/Settings/SettingsView.swift', 'UI/Main/Settings/PerGameSettings.swift'):
@@ -595,7 +987,7 @@ def prepare(offline=False):
     data['CFBundleShortVersionString'] = RYU_APP_VERSION
     data['NSPhotoLibraryAddUsageDescription'] = 'Save game pictures, screenshots and game artwork to Photos.'
     data['NSMotionUsageDescription'] = 'Use this device’s gyroscope and accelerometer for motion controls in games.'
-    data['LSApplicationQueriesSchemes'] = sorted(set(data.get('LSApplicationQueriesSchemes', []) + ['stikdebug', 'stikjit']))
+    data['LSApplicationQueriesSchemes'] = sorted(set(data.get('LSApplicationQueriesSchemes', []) + ['stikdebug', 'stikjit', 'apple-magnifier']))
     with info.open('wb') as stream: plistlib.dump(data, stream)
     # Retain all upstream notices; provenance travels with the app and IPA.
     provenance = dict(melonx=MELO, ryubing=RYU, common_ancestor=BASE, merged_tree=tree,
