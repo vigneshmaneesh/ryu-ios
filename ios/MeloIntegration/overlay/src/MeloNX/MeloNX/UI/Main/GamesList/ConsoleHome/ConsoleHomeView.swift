@@ -492,8 +492,6 @@ struct ConsoleHomeView<GameMenu: View>: View {
             importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleAddingGame(result: $0) }
         case .openGame:
             importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleRunningGame(result: $0) }
-        case .gameSettings:
-            if let game = selectedGame { openPage(.gameSettings(game)) }
         case .controllerLayout:
             if let game = selectedGame { controllerEditor = game }
         case .profiles:
@@ -806,13 +804,12 @@ enum ConsoleSounds {
 }
 
 enum ConsoleDockItem: CaseIterable, Hashable {
-    case addGame, openGame, gameSettings, controllerLayout, profiles, files, system, settings, reload
+    case addGame, openGame, controllerLayout, profiles, files, system, settings, reload
 
     var title: String {
         switch self {
         case .addGame: "Add Game"
         case .openGame: "Open Game File"
-        case .gameSettings: "Game Settings"
         case .controllerLayout: "Controller Layout"
         case .profiles: "Profiles"
         case .system: "System"
@@ -826,7 +823,6 @@ enum ConsoleDockItem: CaseIterable, Hashable {
         switch self {
         case .addGame: "plus"
         case .openGame: "play.rectangle.fill"
-        case .gameSettings: "slider.horizontal.3"
         case .controllerLayout: "formfitting.gamecontroller"
         case .profiles: "person.2.fill"
         case .system: "cpu.fill"
@@ -840,7 +836,6 @@ enum ConsoleDockItem: CaseIterable, Hashable {
         switch self {
         case .addGame: Color(red: 0.90, green: 0.12, blue: 0.16)
         case .openGame: Color(red: 0.96, green: 0.55, blue: 0.10)
-        case .gameSettings: Color(red: 0.22, green: 0.70, blue: 0.29)
         case .controllerLayout: Color(red: 0.55, green: 0.55, blue: 0.58)
         case .profiles: Color(red: 0.89, green: 0.20, blue: 0.36)
         case .system: Color(red: 0.12, green: 0.68, blue: 0.80)
@@ -853,7 +848,7 @@ enum ConsoleDockItem: CaseIterable, Hashable {
     /// The first button is drawn filled, like a console's featured service.
     var isFeatured: Bool { self == .addGame }
 
-    var needsGame: Bool { self == .gameSettings || self == .controllerLayout }
+    var needsGame: Bool { self == .controllerLayout }
 }
 
 /// Sizes derived from the available area, so the same layout works on iPhone and iPad in either orientation.

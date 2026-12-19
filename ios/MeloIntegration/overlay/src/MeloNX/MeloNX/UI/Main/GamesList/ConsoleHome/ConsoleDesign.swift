@@ -452,6 +452,8 @@ struct ConsoleRowCard: View {
     var height: CGFloat = 60
     var dense = false
     var narrow = false
+    /// Shown under the title (the focused setting's explanation).
+    var detail: String? = nil
     let onTap: () -> Void
 
     var body: some View {
@@ -504,6 +506,15 @@ struct ConsoleRowCard: View {
                 if let slider = sliderValue {
                     ConsoleSliderTrack(value: slider.binding, range: slider.range, step: slider.step, palette: palette)
                         .allowsHitTesting(row.isEnabled)
+                }
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: dense ? 12 : 14))
+                        .foregroundStyle(palette.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.opacity)
+                        // VoiceOver reads every row's explanation as its hint instead.
+                        .accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -654,6 +665,8 @@ struct ConsoleFocusList: View {
     let palette: ConsolePalette
     var rowHeight: CGFloat = 50
     var narrow = false
+    /// Settings-style lists show the focused row's explanation inside its card.
+    var showsFocusedDetail = false
     let onTap: (Int) -> Void
 
     var body: some View {
@@ -661,10 +674,13 @@ struct ConsoleFocusList: View {
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        ConsoleRowCard(row: row, focused: showsCursor && index == focus, cursorSpace: cursorSpace,
-                                       palette: palette, height: rowHeight, dense: true, narrow: narrow) {
+                        let focused = showsCursor && index == focus
+                        ConsoleRowCard(row: row, focused: focused, cursorSpace: cursorSpace,
+                                       palette: palette, height: rowHeight, dense: true, narrow: narrow,
+                                       detail: focused && showsFocusedDetail ? row.detail : nil) {
                             onTap(index)
                         }
+                        .accessibilityHint(showsFocusedDetail ? (row.detail ?? "") : "")
                         .id(row.id)
                     }
                 }
@@ -677,6 +693,11 @@ struct ConsoleFocusList: View {
             .onChange(of: focus) { _, index in
                 guard rows.indices.contains(index) else { return }
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(rows[index].id) }
+            }
+            // Entering the list from the rail keeps the row but shows its explanation; keep it in view.
+            .onChange(of: showsCursor) { _, shown in
+                guard shown, showsFocusedDetail, rows.indices.contains(focus) else { return }
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(rows[focus].id) }
             }
         }
     }

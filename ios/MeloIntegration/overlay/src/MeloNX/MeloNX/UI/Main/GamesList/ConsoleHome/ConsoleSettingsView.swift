@@ -294,39 +294,14 @@ struct ConsoleSettingsView: View {
     private func contentPane(rows: [ConsoleRow], focus focusIndex: Int, narrow: Bool, short: Bool) -> some View {
         VStack(spacing: 0) {
             ConsoleFocusList(rows: rows, focus: focusIndex, showsCursor: zone == .content,
-                             cursorSpace: cursorSpace, palette: palette, rowHeight: short ? 44 : 50, narrow: narrow) { index in
+                             cursorSpace: cursorSpace, palette: palette, rowHeight: short ? 44 : 50, narrow: narrow,
+                             showsFocusedDetail: true) { index in
                 tapRow(index)
             }
             // A fresh list per category, so each one starts scrolled to the top.
             .id(activeCategory.id)
-            Rectangle()
-                .fill(palette.separator)
-                .frame(height: 1)
-            descriptionStrip(rows: rows, focus: focusIndex, short: short)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    /// The focused row's explanation (replaces the original InfoButton alerts).
-    private func descriptionStrip(rows: [ConsoleRow], focus focusIndex: Int, short: Bool) -> some View {
-        let text: String
-        if zone == .rail {
-            text = activeCategory.title + " \u{2014} " + activeCategory.summary
-        } else if rows.indices.contains(focusIndex), let detail = rows[focusIndex].detail {
-            text = detail
-        } else {
-            text = ""
-        }
-        return Text(text)
-            .font(.system(size: 12, weight: .regular))
-            .foregroundStyle(palette.secondaryInk)
-            .lineLimit(short ? 1 : 2)
-            .truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: short ? 26 : 36)
-            .padding(.horizontal, 14)
-            .animation(nil, value: text)
-            .accessibilityHidden(text.isEmpty)
     }
 
     private func hintItems(rows: [ConsoleRow], focus focusIndex: Int) -> [ConsoleHintItem] {
@@ -334,9 +309,6 @@ struct ConsoleSettingsView: View {
         var items: [ConsoleHintItem] = [.back("Back")]
         guard rows.indices.contains(focusIndex) else { return items }
         let row = rows[focusIndex]
-        if let detail = row.detail, !detail.isEmpty {
-            items.append(.options("Info"))
-        }
         if row.isAdjustable {
             items.append(.adjust("Adjust"))
         }
