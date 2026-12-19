@@ -63,6 +63,13 @@ struct ConsoleHomeView<GameMenu: View>: View {
     @State private var jitReady = false
     /// The JIT button asked the enabler for JIT and the answer is not in yet.
     @State private var jitRequestedHere = false
+    /// Whether LocalDevVPN's tunnel is up; the VPN dock button is drawn filled while it is.
+    @State private var vpnUp = false
+    /// The VPN button ran the shortcut and the tunnel has not come up yet.
+    @State private var vpnRequestedHere = false
+    /// The Shortcuts app could not be opened (it was removed); the VPN panel says so.
+    @State private var shortcutsMissing = false
+    @AppStorage(LocalDevVPNLink.setUpDefaultsKey) private var vpnShortcutSetUp = false
 
     /// The cursor's quick, lightly damped glide between tiles and dock buttons.
     private var cursorSpring: Animation {
@@ -188,6 +195,58 @@ struct ConsoleHomeView<GameMenu: View>: View {
         // The app uses the UIKit lifecycle, so SwiftUI's scenePhase is not relied on: the loop simply
         // pauses while the app is suspended (e.g. in the JIT enabler) and checks again on return.
         .task(id: isActive) { await watchJIT() }
+        .task(id: isActive) { await watchVPN() }
+    }
+
+    // MARK: VPN
+
+    /// Follows the tunnel both ways (it can be switched off in LocalDevVPN or Settings at any time).
+    private func watchVPN() async {
+        guard isActive else { return }
+        var checks = 0
+        while !Task.isCancelled {
+            let up = LocalDevVPNLink.isConnected()
+            if up != vpnUp {
+                withAnimation(.easeInOut(duration: 0.25)) { vpnUp = up }
+            }
+            if up { vpnRequestedHere = false }
+            // As with JIT: 5 foreground seconds after the shortcut ran without a tunnel, explain why.
+            let foreground = UIApplication.shared.applicationState == .active
+            checks = vpnRequestedHere && foreground ? checks + 1 : 0
+            if vpnRequestedHere && checks >= 5 {
+                vpnRequestedHere = false
+                if isActive { openPanel(.vpn) }
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private func startVPN() {
+        guard vpnShortcutSetUp, !vpnUp else {
+            openPanel(.vpn)
+            return
+        }
+        runVPNShortcut()
+    }
+
+    private func runVPNShortcut() {
+        vpnRequestedHere = true
+        LocalDevVPNLink.runShortcut { opened in
+            shortcutsMissing = !opened
+            if opened {
+                vpnShortcutSetUp = true
+            } else {
+                vpnRequestedHere = false
+                openPanel(.vpn)
+            }
+        }
+    }
+
+    private func openShortcutsApp() {
+        LocalDevVPNLink.openShortcutsApp { opened in
+            shortcutsMissing = !opened
+            if !opened { openPanel(.vpn) }
+        }
     }
 
     // MARK: JIT
@@ -240,8 +299,11 @@ struct ConsoleHomeView<GameMenu: View>: View {
     }
 
     private func dockTitle(_ item: ConsoleDockItem) -> String {
-        guard item == .jit else { return item.title }
-        return jitReady ? "JIT Active" : "Enable JIT"
+        switch item {
+        case .jit: jitReady ? "JIT Active" : "Enable JIT"
+        case .vpn: vpnUp ? "LocalDevVPN Connected" : "Start LocalDevVPN"
+        default: item.title
+        }
     }
 
     // MARK: Pages
@@ -455,7 +517,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
                     perform(item)
                 } label: {
                     ConsoleDockButton(item: item, side: button, focused: focus == .dock(index),
-                                      filled: item.isFeatured || (item == .jit && jitReady),
+                                      filled: item.isFeatured || (item == .jit && jitReady) || (item == .vpn && vpnUp),
                                       busy: item == .system && ryujinxController.firmwareInstallState.isInstalling,
                                       cursorSpace: cursorSpace, palette: palette)
                 }
@@ -520,6 +582,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
             switch ConsoleDockItem.allCases[index] {
             case .addGame: return [.back(), .ok("Add")]
             case .jit: return [.back(), .ok(jitReady ? "Details" : "Enable")]
+            case .vpn: return [.back(), .ok(vpnUp ? "Details" : (vpnShortcutSetUp ? "Start" : "Set Up"))]
             default: return [.back(), .ok("Open")]
             }
         case .tiles:
@@ -575,6 +638,8 @@ struct ConsoleHomeView<GameMenu: View>: View {
             importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleAddingGame(result: $0) }
         case .controllers:
             openPage(.controllers)
+        case .vpn:
+            startVPN()
         case .jit:
             enableJIT()
         case .system:
@@ -627,6 +692,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case .confirmClearShaders(let game): "Clear \(game.titleName)'s shader cache?"
         case .system: ryujinxController.firmwareInstallState.isInstalling ? "Installing Firmware\u{2026}" : "System"
         case .jit: jitReady ? "JIT Is Active" : (jitProvider == .disabled ? "No JIT Enabler" : "JIT Not Enabled")
+        case .vpn: vpnUp ? "LocalDevVPN Is Connected" : (shortcutsMissing ? "Shortcuts Not Found" : (vpnShortcutSetUp ? "LocalDevVPN Not Connected" : "Set Up the VPN Button"))
         }
     }
 
@@ -648,6 +714,14 @@ struct ConsoleHomeView<GameMenu: View>: View {
             if jitProvider == .disabled { return "Choose a JIT enabler in Settings > System, or enable JIT manually, then return here." }
             if jitProvider == .trollstore { return "Couldn't get JIT from TrollStore. Check that it is installed, then try again." }
             return "Couldn't get JIT from \(jitProvider.displayName). Check that it is installed and connected (with its VPN on), then try again."
+        case .vpn:
+            let name = LocalDevVPNLink.shortcutName
+            if vpnUp { return "The tunnel is up, so the JIT enabler can reach this device. Turn it off in LocalDevVPN when you are done." }
+            if shortcutsMissing { return "The button uses Apple's Shortcuts app, which is not installed. Reinstall Shortcuts from the App Store, then try again." }
+            if vpnShortcutSetUp {
+                return "The tunnel did not come up. Check that LocalDevVPN is installed and that the shortcut named \u{201C}\(name)\u{201D} uses its Start LocalDevVPN action, then try again."
+            }
+            return "iOS only lets apps reach LocalDevVPN through Shortcuts. Once: in the Shortcuts app, make a shortcut named \u{201C}\(name)\u{201D} with LocalDevVPN's Start LocalDevVPN action, then come back and choose Run Shortcut. The VPN then starts without leaving this app."
         }
     }
 
@@ -698,6 +772,18 @@ struct ConsoleHomeView<GameMenu: View>: View {
             }
             return [
                 ConsoleAction("Open Settings", "gearshape") { openPage(.settings) },
+                ConsoleAction("Close", "xmark") {},
+            ]
+        case .vpn:
+            if vpnUp {
+                return [
+                    ConsoleAction("OK", "checkmark") {},
+                    ConsoleAction("Run Shortcut Again", "arrow.clockwise") { runVPNShortcut() },
+                ]
+            }
+            return [
+                ConsoleAction(vpnShortcutSetUp ? "Try Again" : "Run Shortcut", "play.fill") { runVPNShortcut() },
+                ConsoleAction("Open Shortcuts", "square.stack.3d.up") { openShortcutsApp() },
                 ConsoleAction("Close", "xmark") {},
             ]
         case .system:
@@ -800,6 +886,7 @@ enum ConsolePanel {
     case confirmClearShaders(GameInfo)
     case system
     case jit
+    case vpn
 }
 
 /// Console pages that open over the home screen.
@@ -918,12 +1005,13 @@ enum ConsoleSounds {
 }
 
 enum ConsoleDockItem: CaseIterable, Hashable {
-    case addGame, controllers, jit, system, settings, reload
+    case addGame, controllers, vpn, jit, system, settings, reload
 
     var title: String {
         switch self {
         case .addGame: "Add Game"
         case .controllers: "Controllers"
+        case .vpn: "LocalDevVPN"
         case .jit: "JIT"
         case .system: "System"
         case .settings: "Settings"
@@ -935,6 +1023,7 @@ enum ConsoleDockItem: CaseIterable, Hashable {
         switch self {
         case .addGame: "plus"
         case .controllers: "gamecontroller.fill"
+        case .vpn: "network.badge.shield.half.filled"
         case .jit: "bolt.fill"
         case .system: "cpu.fill"
         case .settings: "gearshape.fill"
@@ -946,6 +1035,7 @@ enum ConsoleDockItem: CaseIterable, Hashable {
         switch self {
         case .addGame: Color(red: 0.90, green: 0.12, blue: 0.16)
         case .controllers: Color(red: 0.55, green: 0.55, blue: 0.58)
+        case .vpn: Color(red: 0.22, green: 0.46, blue: 0.95)
         case .jit: Color(red: 0.20, green: 0.70, blue: 0.36)
         case .system: Color(red: 0.12, green: 0.68, blue: 0.80)
         case .settings: Color(red: 0.50, green: 0.50, blue: 0.54)
@@ -975,8 +1065,11 @@ struct ConsoleMetrics {
     var statusFont: CGFloat { min(max(tile * 0.1, 14), 19) }
     var hintFont: CGFloat { min(max(tile * 0.085, 12), 16) }
 
+    /// Shrinks the buttons when the whole dock would not fit across (seven buttons in iPhone portrait).
+    /// The capsule is side x (1.22 x count + 0.42) wide: buttons, 0.22 gaps and 0.32 end padding.
     func dockButton(count: Int) -> CGFloat {
-        min(max(tile * 0.28, 40), 56)
+        let fit = (size.width - 2 * barInset) / (CGFloat(count) * 1.22 + 0.42)
+        return min(max(min(tile * 0.28, fit), 34), 56)
     }
 }
 
@@ -1181,7 +1274,7 @@ private struct ConsoleDockButton: View {
     let item: ConsoleDockItem
     let side: CGFloat
     let focused: Bool
-    /// Drawn in solid colour: the featured Add Game button, and JIT while it is active.
+    /// Drawn in solid colour: the featured Add Game button, LocalDevVPN while its tunnel is up and JIT while it is active.
     let filled: Bool
     let busy: Bool
     let cursorSpace: Namespace.ID
