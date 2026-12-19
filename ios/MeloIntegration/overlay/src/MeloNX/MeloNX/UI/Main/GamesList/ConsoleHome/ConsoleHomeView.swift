@@ -100,6 +100,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
     /// One value for "the cursor moved", so a tap that changes both focus and selection ticks once.
     private var cursorSignature: String {
         switch focus {
+        case .avatar: "avatar"
         case .tiles: "tiles|\(selectionKey)"
         case .dock(let index): "dock|\(index)"
         }
@@ -108,11 +109,15 @@ struct ConsoleHomeView<GameMenu: View>: View {
     var body: some View {
         GeometryReader { geo in
             let metrics = ConsoleMetrics(size: geo.size)
+            // The status bar is hidden, so the top inset is often zero while the home indicator keeps a
+            // bottom inset. Pad both ends to the larger one so the top and bottom margins match.
+            let edge = max(geo.safeAreaInsets.top, geo.safeAreaInsets.bottom, 10)
 
             VStack(spacing: 0) {
                 topBar(metrics)
+                    .frame(minHeight: 40)
                     .padding(.horizontal, metrics.barInset)
-                    .padding(.top, 12)
+                    .padding(.top, edge - geo.safeAreaInsets.top)
                     .opacity(appeared ? 1 : 0)
                     .animation(entry(), value: appeared)
 
@@ -129,6 +134,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
                 hintBar(metrics)
                     .padding(.horizontal, metrics.barInset)
+                    .padding(.bottom, edge - geo.safeAreaInsets.bottom)
                     .opacity(appeared ? 1 : 0)
                     .animation(entry(0.18), value: appeared)
             }
@@ -241,6 +247,14 @@ struct ConsoleHomeView<GameMenu: View>: View {
                 openPage(.profiles)
             } label: {
                 ConsoleAvatar(image: avatar, side: metrics.avatar, palette: palette)
+                    .overlay {
+                        if focus == .avatar {
+                            ConsoleSelectionRing(cornerRadius: metrics.avatar / 2 + 4, width: 3)
+                                .padding(-4)
+                                .matchedGeometryEffect(id: "console-cursor", in: cursorSpace)
+                        }
+                    }
+                    .scaleEffect(focus == .avatar ? 1.06 : 1)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(profileName.isEmpty ? "Profiles" : "Profile: \(profileName)")
@@ -294,7 +308,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
                     }
                 }
                 .padding(.horizontal, metrics.rowInset)
-                .padding(.vertical, 20)
+                .padding(.vertical, 12)
                 // The row nudges and springs back at either end instead of wrapping round.
                 .keyframeAnimator(initialValue: CGFloat(0), trigger: edgeBump) { content, x in
                     content.offset(x: x * direction)
@@ -374,6 +388,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         let capsule = HStack(spacing: button * 0.22) {
             ForEach(Array(items.enumerated()), id: \.element) { index, item in
                 Button {
+                    withAnimation(cursorSpring) { focus = .dock(index) }
                     perform(item)
                 } label: {
                     ConsoleDockButton(item: item, side: button, focused: focus == .dock(index),
@@ -425,7 +440,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
             ForEach(homeHints) { hint in
                 Button { navigate(hint.event) } label: {
                     ConsoleHint(symbol: hint.symbol, text: hint.title, size: metrics.hintFont)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -436,6 +451,8 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
     private var homeHints: [ConsoleHintItem] {
         switch focus {
+        case .avatar:
+            return [.back(), .ok("Profiles")]
         case .dock(let index):
             let item = ConsoleDockItem.allCases[index]
             return item.needsGame && selectedGame == nil ? [.back()] : [.back(), .ok("Open")]
@@ -490,21 +507,20 @@ struct ConsoleHomeView<GameMenu: View>: View {
         switch item {
         case .addGame:
             importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleAddingGame(result: $0) }
-        case .openGame:
-            importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleRunningGame(result: $0) }
         case .controllerLayout:
             if let game = selectedGame { controllerEditor = game }
-        case .profiles:
-            openPage(.profiles)
         case .system:
             openPanel(.system)
-        case .files:
-            URL.documentsDirectory.openInFiles()
         case .settings:
             openPage(.settings)
         case .reload:
             ryujinxController.loadGames()
         }
+    }
+
+    /// Runs a game file without adding it to the library.
+    private func openGameFile() {
+        importFiles(types: [.nsp, .xci, .item]) { ryujinxController.handleRunningGame(result: $0) }
     }
 
     /// The document picker is presented by UIKit, out of SwiftUI's sight; keep controller input
@@ -613,7 +629,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
             } else {
                 actions.append(ConsoleAction("Install Firmware", "square.and.arrow.down") { importFirmware() })
             }
-            actions.append(ConsoleAction("Open Game File", "play.rectangle") { perform(.openGame) })
+            actions.append(ConsoleAction("Open Game File", "play.rectangle") { openGameFile() })
             actions.append(ConsoleAction("Show MeloNX Folder", "folder") { URL.documentsDirectory.openInFiles() })
             actions.append(ConsoleAction("Reload Games", "arrow.clockwise") { ryujinxController.loadGames() })
             return actions
@@ -632,8 +648,16 @@ struct ConsoleHomeView<GameMenu: View>: View {
             if selected == 0 { bump(-1) } else { withAnimation(cursorSpring) { selectionKey = items[selected - 1].key } }
         case (.tiles, .right):
             if selected == items.count - 1 { bump(1) } else { withAnimation(cursorSpring) { selectionKey = items[selected + 1].key } }
+        case (.tiles, .up):
+            withAnimation(cursorSpring) { focus = .avatar }
         case (.tiles, .down):
             withAnimation(cursorSpring) { focus = .dock(0) }
+        case (.avatar, .down), (.avatar, .cancel):
+            withAnimation(cursorSpring) { focus = .tiles }
+        case (.avatar, .confirm):
+            openPage(.profiles)
+        case (.avatar, .left), (.avatar, .right), (.avatar, .up):
+            break
         case (.tiles, .confirm):
             activate(items[selected])
         case (.tiles, .options):
@@ -677,6 +701,8 @@ struct ConsoleHomeView<GameMenu: View>: View {
 // MARK: - Model
 
 private enum ConsoleHomeFocus: Hashable {
+    /// The profile picture in the top-left corner.
+    case avatar
     case tiles
     case dock(Int)
 }
@@ -804,16 +830,13 @@ enum ConsoleSounds {
 }
 
 enum ConsoleDockItem: CaseIterable, Hashable {
-    case addGame, openGame, controllerLayout, profiles, files, system, settings, reload
+    case addGame, controllerLayout, system, settings, reload
 
     var title: String {
         switch self {
         case .addGame: "Add Game"
-        case .openGame: "Open Game File"
         case .controllerLayout: "Controller Layout"
-        case .profiles: "Profiles"
         case .system: "System"
-        case .files: "MeloNX Folder"
         case .settings: "Settings"
         case .reload: "Reload Games"
         }
@@ -822,11 +845,8 @@ enum ConsoleDockItem: CaseIterable, Hashable {
     var symbol: String {
         switch self {
         case .addGame: "plus"
-        case .openGame: "play.rectangle.fill"
         case .controllerLayout: "formfitting.gamecontroller"
-        case .profiles: "person.2.fill"
         case .system: "cpu.fill"
-        case .files: "folder.fill"
         case .settings: "gearshape.fill"
         case .reload: "arrow.clockwise"
         }
@@ -835,11 +855,8 @@ enum ConsoleDockItem: CaseIterable, Hashable {
     var tint: Color {
         switch self {
         case .addGame: Color(red: 0.90, green: 0.12, blue: 0.16)
-        case .openGame: Color(red: 0.96, green: 0.55, blue: 0.10)
         case .controllerLayout: Color(red: 0.55, green: 0.55, blue: 0.58)
-        case .profiles: Color(red: 0.89, green: 0.20, blue: 0.36)
         case .system: Color(red: 0.12, green: 0.68, blue: 0.80)
-        case .files: Color(red: 0.16, green: 0.45, blue: 0.92)
         case .settings: Color(red: 0.50, green: 0.50, blue: 0.54)
         case .reload: Color(red: 0.50, green: 0.50, blue: 0.54)
         }

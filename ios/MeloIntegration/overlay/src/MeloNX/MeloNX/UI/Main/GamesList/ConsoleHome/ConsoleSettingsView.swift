@@ -43,7 +43,7 @@ private enum ConsoleSettingsCategory: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .graphics: return "Graphics"
-        case .overlay: return "Performance Overlay"
+        case .overlay: return "Overlay"
         case .controllers: return "Controllers"
         case .interface: return "Interface"
         case .network: return "Network"
@@ -75,7 +75,7 @@ private enum ConsoleSettingsCategory: String, CaseIterable, Identifiable {
         case .graphics: return "Resolution, filtering, upscaling and display options."
         case .overlay: return "Framerate, frame time, memory and battery readouts shown while a game runs."
         case .controllers: return "Player assignments, controller mapping and the on-screen controller."
-        case .interface: return "Theme, home screen, library and app behaviour."
+        case .interface: return "Appearance, home screen, library and app behaviour."
         case .network: return "Network interface, guest internet access and local wireless."
         case .data: return "External game folders and the shader cache."
         case .system: return "Language, region, CPU memory mode, JIT and updates."
@@ -136,6 +136,8 @@ struct ConsoleSettingsView: View {
     @ObservedObject private var controllerManager = ControllerManager.shared
     @ObservedObject private var romFolders = ROMFolderManager.shared
     @ObservedObject private var themeManager = ThemeManager.shared
+    /// Empty until chosen here; then it overrides the theme's light or dark choice (see prepare.py).
+    @AppStorage("consoleAppearance") private var appearance = ""
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -930,18 +932,21 @@ struct ConsoleSettingsView: View {
 
         let present = panelPresenter
 
-        let themeSelection = Binding<String>(
-            get: { themeManager.currentTheme.id },
-            set: { id in
-                if let theme = AppTheme.allBuiltIn.first(where: { $0.id == id }) {
-                    ThemeManager.shared.select(theme)
-                }
-            }
+        // The console screens draw their own colours, so the classic themes only decided light or dark here.
+        let theme = themeManager.currentTheme
+        let themeAppearance = theme.backgroundStyle == .systemDefault ? "automatic" : (theme.isDark ? "dark" : "light")
+        let appearanceSelection = Binding<String>(
+            get: { appearance.isEmpty ? themeAppearance : appearance },
+            set: { appearance = $0 }
         )
-        let themeOptions: [(value: String, label: String)] = AppTheme.allBuiltIn.map { (value: $0.id, label: $0.name) }
-        rows.append(.choice("interface.theme", "Theme", symbol: "paintpalette.fill",
-                            selection: themeSelection, options: themeOptions,
-                            detail: "The app's accent colour and light or dark appearance.",
+        let appearanceOptions: [(value: String, label: String)] = [
+            (value: "automatic", label: "Automatic"),
+            (value: "light", label: "Light"),
+            (value: "dark", label: "Dark"),
+        ]
+        rows.append(.choice("interface.appearance", "Appearance", symbol: "circle.lefthalf.filled",
+                            selection: appearanceSelection, options: appearanceOptions,
+                            detail: "Light or dark menus. Automatic follows your device's appearance setting.",
                             present: present))
 
         if UIDevice.current.userInterfaceIdiom == .pad {
@@ -1273,7 +1278,15 @@ struct ConsoleSettingsView: View {
         let jit = jitStatus
         rows.append(.info("about.jit", "JIT", value: jit.text,
                           symbol: jit.enabled ? "checkmark.circle.fill" : "xmark.octagon.fill"))
-        rows.append(.info("about.version", "Version", value: "v\(appVersion)", symbol: "number"))
+        rows.append(.info("about.version", "Ryu Version", value: "\(RyuBuildInfo.version) (build \(RyuBuildInfo.build))",
+                          symbol: "number",
+                          detail: "This app's own release number. The build number goes up with every new IPA."))
+        rows.append(.info("about.ryubing", "Ryubing Core", value: "\(RyuBuildInfo.ryubingVersion) \u{00B7} \(RyuBuildInfo.ryubingCommit)",
+                          symbol: "cpu",
+                          detail: "The emulator engine this build is made from, plus " + RyuBuildInfo.ryubingBackports + "."))
+        rows.append(.info("about.melonx", "MeloNX Base", value: "\(RyuBuildInfo.melonxVersion) \u{00B7} \(RyuBuildInfo.melonxCommit)",
+                          symbol: "app.badge",
+                          detail: "The MeloNX app this build's interface is based on."))
 
         rows.append(.header("about.device.header", "Device"))
         rows.append(.info("about.device", "Device", value: UIDevice.modelName, symbol: deviceIcon))
