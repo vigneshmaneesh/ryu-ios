@@ -12,99 +12,110 @@ SOURCE = Path(__file__).parent / "overlay/src/MeloNX/MeloNX/UI/Main/GamesList/Co
 TAU = 2 * math.pi
 
 
-def pluck(start, ms, hz, level, bend=0, shine=0.2):
-    """A pitched, damped membrane. Bend falls away at the start of the note."""
-    def voice(t, u):
-        phase = TAU * hz * (t + .62 * bend * .012 * (1 - math.exp(-t / .012)))
-        body = math.sin(phase + shine * math.exp(-8*u) * math.sin(phase * 2.01))
-        overtone = math.sin(phase * 2.71) + .44 * math.sin(phase * 4.15)
-        # Keep a low, slightly inharmonic after-ring on the longer gestures.
-        if ms > 100:
-            body = .76 * body + .21 * math.sin(phase * .501) + .11 * math.sin(phase * 1.504)
-            body += .12 * math.sin(phase * 2.017) * math.exp(-3*u)
-        return math.exp(-4.1*u) * (body + shine * .65 * math.exp(-9*u) * overtone)
-    return start, ms, level, voice
-
-
-def brush(start, ms, hz, level, rise=0):
-    """A small band of moving noise for key contact and sliding panels."""
-    noise = random.Random(1103 + start + ms + hz)
-    low = band = 0.0
-
-    def voice(t, u):
-        nonlocal low, band
-        cutoff = 2 * math.sin(math.pi * hz * (1 + rise*u) / RATE)
-        low += cutoff * band
-        band += cutoff * (noise.uniform(-1, 1) - low - .65 * band)
-        return band * math.exp(-4*u) * min(1, t / (.009 if ms > 50 else .001))
-    return start, ms, level, voice
-
-
-def key(hz, gain=1):
-    # A short, soft contact with two small resonances. No sustained chord.
-    return [brush(0, 38, 1720, .115*gain), brush(3, 58, 940, .12*gain),
-            pluck(1, 60, hz, .095*gain, .52, .27),
-            pluck(2, 36, hz*1.72, .049*gain, .1, .3)]
-
-
-def glide(up):
-    return brush(0, 152, 860 if up else 1900, .094, 1.5 if up else -.68)
-
-
-def recipes():
-    p = pluck
-    return {
-        "move": key(690, .83),
-        "tab": [brush(0, 89, 1500, .135, -.52), p(3, 68, 580, .135, .44), p(21, 61, 865, .07, -.24)],
-        "adjust": key(910, .64),
-        "tile": key(635) + [p(9, 83, 805, .061, -.43, .16)],
-        "dock": key(515, .92) + [brush(5, 67, 1200, .068, .28)],
-        "avatar": key(757, .82) + [p(14, 100, 987, .1, -.38)],
-        "select": key(720) + [p(9, 129, 659, .143, -.24), p(63, 178, 988, .177, -.085, .31)],
-        "back": [brush(0, 85, 1800, .18, -.6), p(1, 105, 740, .142, .18), p(46, 144, 494, .17, .28, .13)],
-        "toggleOn": key(570) + [p(31, 123, 1047, .145, -.56, .23)],
-        "toggleOff": key(780) + [p(31, 103, 523, .157, .58, .19)],
-        "open": [glide(True), p(0, 125, 440, .136, -.22), p(48, 204, 880, .148, -.19)],
-        "close": [glide(False), p(0, 128, 659, .13, .12), p(43, 142, 440, .149, .2)],
-        "library": [glide(True), p(1, 125, 523, .135), p(42, 147, 659, .14), p(100, 214, 988, .16)],
-        "profiles": [glide(True), p(0, 168, 587, .137, -.4), p(86, 222, 880, .158, -.28, .36)],
-        "settings": key(610) + [p(35, 119, 784, .135, -.12), p(95, 187, 659, .163, .06, .39)],
-        "controllers": key(625) + key_echo() + [p(98, 160, 784, .154, -.24)],
-        "bump": [brush(0, 61, 920, .137), p(1, 78, 348, .18, .63, .14)],
-        "error": [brush(0, 55, 1200, .2), p(1, 133, 466, .173, .22), p(105, 160, 349, .183, .16)],
-        "notify": [p(0, 225, 784, .146, -.05, .44), p(101, 302, 1175, .14, -.035, .38),
-                   p(114, 272, 988, .085)],
-        "launch": [glide(True), p(0, 185, 392, .165, -.15), p(61, 205, 587, .138),
-                   p(126, 244, 740, .137), p(207, 344, 988, .146, -.07, .35),
-                   p(216, 328, 1175, .092), p(230, 315, 587, .093)]
-    }
-
-
-def key_echo():
-    return [(start + 46, length, gain, voice) for start, length, gain, voice in key(850, .87)]
-
-
 def frames(ms):
     return round(ms * RATE / 1000)
 
 
+def fade(x):
+    return .5 - .5 * math.cos(math.pi * min(1, x))
+
+
+def tone(start, ms, hz, gain, *, drift=0, colour=.13, attack=4, decay=3.4):
+    """A clean tone with a brief change in colour and a stable release."""
+    def sample(t, u):
+        # Integrate the frequency offset so the phase stays continuous.
+        phase = TAU * hz * (t + drift * .009 * (1 - math.exp(-t / .009)))
+        light = colour * math.exp(-6*u)
+        return (math.sin(phase) + light * (math.sin(2*phase) + .46 * math.sin(3*phase))
+                + .06 * math.sin(1.003*phase)) * math.exp(-decay*u)
+    return start, ms, gain, attack, sample
+
+
+def mist(start, ms, hz, gain, *, width=850, attack=1.4, decay=4):
+    """Band-limited noise with a short, soft onset."""
+    rng = random.Random(round(start*31 + hz*11 + ms))
+    radius = math.exp(-math.pi * width / RATE)
+    feedback = 2 * radius * math.cos(TAU * hz / RATE)
+    coefficient = math.sqrt(1 - radius**2)
+    first = second = last = 0.
+
+    def sample(t, u):
+        nonlocal first, second, last
+        current = rng.uniform(-1, 1)
+        value = coefficient * (current - last) + feedback*first - radius**2*second
+        second, first, last = first, value, current
+        return value * math.exp(-decay*u)
+    return start, ms, gain, attack, sample
+
+
+def cursor(hz, gain=1, delay=0, edge=1):
+    # Separate the brief click from the rounded tone behind it.
+    # They decay independently so a held stick leaves silence between moves.
+    return [
+        mist(delay, 24, 5850, .145*gain*edge, width=1150, attack=.85),
+        mist(delay+3, 24, 3750, .043*gain*edge, width=1150),
+        tone(delay+2, 29, 6030, .047*gain*edge, drift=.042, colour=0, attack=1.2),
+        tone(delay+6, 48, hz, .071*gain, drift=-.051, attack=3.1, decay=4.6),
+        tone(delay+9, 52, hz*1.007, .019*gain, attack=5),
+    ]
+
+
+def glint(delay, hz, length, gain):
+    """A light, consonant aftertone for infrequent actions."""
+    return [
+        tone(delay, length, hz, gain, drift=-.018, colour=.24, attack=4.5),
+        tone(delay+5, length*.82, hz*1.5, gain*.33, colour=.07, attack=7),
+        tone(delay+10, length*.88, hz*.5, gain*.30, attack=8),
+        tone(delay+32, length*.75, hz*2.001, gain*.085, colour=0, attack=9),
+    ]
+
+
+def recipes():
+    return {
+        "move": cursor(1234, .81, edge=.86),
+        "tab": cursor(1355, .87) + [mist(9, 68, 2350, .036, attack=8)],
+        "adjust": cursor(1460, .62, edge=.82),
+        "tile": cursor(1292) + [tone(12, 51, 1927, .011, attack=6)],
+        "dock": cursor(1174, .92, edge=1.03),
+        "avatar": cursor(1388, .85) + [tone(14, 75, 2082, .026, attack=5)],
+        "select": cursor(1175, .81) + glint(36, 1397, 142, .115),
+        "back": cursor(1320, .68, edge=.76) + [
+            mist(24, 84, 2180, .062, attack=5), tone(26, 106, 932, .093, drift=.05), tone(32, 95, 1397, .029)],
+        "toggleOn": cursor(1109, .74) + [tone(40, 86, 1480, .11, drift=-.028)],
+        "toggleOff": cursor(1245, .68) + [tone(40, 79, 932, .098, drift=.023)],
+        "open": [mist(0, 106, 1950, .063, attack=13), tone(2, 94, 784, .092)] + glint(49, 1175, 162, .111),
+        "close": [mist(0, 120, 1640, .052, attack=9), tone(2, 95, 1047, .077), tone(46, 130, 698, .096)],
+        "library": glint(0, 880, 162, .141) + glint(22, 1319, 174, .083) + [
+            tone(106, 140, 1760, .049), tone(188, 147, 1319, .021)],
+        "profiles": [tone(0, 113, 784, .146, drift=-.057, colour=.52), tone(4, 91, 988, .093)] + glint(99, 1175, 185, .127),
+        "settings": [mist(0, 36, 3580, .087), tone(3, 72, 1760, .085, colour=.38),
+                     tone(34, 61, 1319, .085, colour=.31), tone(76, 154, 1047, .12, colour=.36),
+                     tone(80, 134, 1568, .064), tone(88, 108, 2093, .029)],
+        "controllers": [mist(0, 78, 4200, .125, attack=7), tone(5, 72, 2150, .023, drift=.042),
+                        mist(118, 45, 4090, .194, width=380), mist(120, 40, 6260, .097),
+                        tone(120, 53, 3870, .098, attack=2), tone(124, 65, 1556, .043),
+                        tone(125, 58, 1046, .035)],
+        "bump": [mist(0, 72, 1600, .067, attack=4), tone(4, 74, 659, .067, colour=.075)],
+        "error": [tone(0, 113, 784, .121), tone(6, 98, 988, .055), tone(99, 151, 622, .125), tone(105, 144, 831, .056)],
+        "notify": glint(0, 988, 200, .10) + glint(82, 1480, 264, .125) + [tone(182, 204, 988, .036)],
+        "launch": cursor(1319, .75) + [mist(30, 273, 1380, .044, attack=43, decay=2.6),
+                                       tone(42, 306, 494, .083, attack=20),
+                                       tone(63, 280, 740, .069, attack=16)] + glint(93, 988, 364, .138) + [
+                                           tone(171, 297, 1480, .051, attack=12),
+                                           tone(227, 334, 1976, .023, attack=21)]
+    }
+
+
 def render(parts):
-    end = max(frames(start) + frames(length) for start, length, _, _ in parts)
-    mix = [0.0] * (end + frames(4))
-    for start, length, level, voice in parts:
-        offset, count = frames(start), frames(length)
-        attack = frames(1.6 if length < 80 else 3.6)
+    end = max(frames(start) + frames(length) for start, length, *_ in parts)
+    mix = [0.] * (end + frames(4))
+    for start, ms, level, attack, sample in parts:
+        offset, count = frames(start), frames(ms)
+        rise = frames(attack)
+        release = frames(min(ms/3, 14))
         for i in range(count):
-            envelope = min(1, i / attack) * min(1, (count-1-i) / frames(6))
-            mix[offset+i] += level * envelope * voice(i/RATE, i/count)
-    # Small diffuse reflections for the longer, less frequent cues.
-    if end > frames(120):
-        dry = mix[:]
-        mix.extend([0.0] * frames(40))
-        for delay, gain in [(13, .072), (23, -.048), (39, .043)]:
-            n = frames(delay)
-            for i, sample in enumerate(dry):
-                mix[i+n] += gain * sample
+            envelope = fade(i/rise) * fade((count-1-i)/release)
+            mix[offset+i] += level * envelope * sample(i/RATE, i/count)
     return [round(32767 * v) for v in mix]
 
 
