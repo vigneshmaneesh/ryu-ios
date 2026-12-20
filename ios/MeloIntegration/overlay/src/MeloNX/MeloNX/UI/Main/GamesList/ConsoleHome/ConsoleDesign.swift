@@ -15,6 +15,49 @@
 import SwiftUI
 import UIKit
 
+// The app uses a child UIHostingController inside a GCEventViewController.
+// Update SwiftUI immediately and let UIKit presentations inherit the same style.
+struct ConsoleAppearance: ViewModifier {
+    let scheme: ColorScheme?
+    @Environment(\.colorScheme) private var inherited
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.colorScheme, scheme ?? inherited)
+            .background {
+                WindowStyle(scheme: scheme)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+
+    private struct WindowStyle: UIViewRepresentable {
+        let scheme: ColorScheme?
+
+        final class Anchor: UIView {
+            var style: UIUserInterfaceStyle = .unspecified
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                apply()
+            }
+
+            func apply() {
+                guard let window, window.overrideUserInterfaceStyle != style else { return }
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+
+        func makeUIView(context: Context) -> Anchor { Anchor(frame: .zero) }
+
+        func updateUIView(_ view: Anchor, context: Context) {
+            view.style = scheme == .light ? .light : scheme == .dark ? .dark : .unspecified
+            view.apply()
+        }
+    }
+}
+
 // MARK: - Console screen space
 
 /// Apply once around the console stack and once on the separate pre-launch JIT page.
@@ -437,7 +480,7 @@ struct ConsoleRow: Identifiable {
         }
         let open: () -> Void = {
             let actions = options.enumerated().map { index, option in
-                ConsoleAction(option.label, "circle", id: "\(id).\(index)",
+                ConsoleAction(option.label, nil, id: "\(id).\(index)",
                               checked: option.value == selection.wrappedValue) {
                     selection.wrappedValue = option.value
                     didChange?()
@@ -757,23 +800,28 @@ struct ConsoleFocusList: View {
                             onTap(index)
                         }
                         .accessibilityHint(showsFocusedDetail ? (row.detail ?? "") : "")
+                        // Include room for the ring in the scroll target itself. The last
+                        // setting grows when its multi-line explanation is revealed.
+                        .padding(.bottom, index == rows.count - 1 ? 16 : 0)
                         .id(row.id)
                     }
                 }
                 .padding(.horizontal, narrow ? 10 : 14)
-                .padding(.vertical, 9)
+                .padding(.top, 10)
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .onChange(of: focus) { _, index in
-                guard rows.indices.contains(index) else { return }
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(rows[index].id) }
-            }
-            // Entering the list from the rail keeps the row but shows its explanation; keep it in view.
-            .onChange(of: showsCursor) { _, shown in
-                guard shown, showsFocusedDetail, rows.indices.contains(focus) else { return }
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(rows[focus].id) }
+            .contentMargins(.vertical, 6, for: .scrollContent)
+            .task(id: showsCursor && rows.indices.contains(focus) ? rows[focus].id : nil) {
+                guard showsCursor, rows.indices.contains(focus) else { return }
+                // Wait for the expanded row to participate in layout. Rapid moves
+                // cancel older requests before they can scroll the wrong row.
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(rows[focus].id, anchor: focus == rows.count - 1 ? .bottom : nil)
+                }
             }
         }
     }
@@ -806,10 +854,11 @@ struct ConsoleRail: View {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         railRow(item, selected: index == selection)
                             .onTapGesture { onSelect(index) }
+                            .padding(.bottom, index == items.count - 1 ? 14 : 0)
                             .id(item.id)
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.top, 8)
                 .padding(.horizontal, compact ? 7 : 10)
             }
             .scrollBounceBehavior(.basedOnSize)

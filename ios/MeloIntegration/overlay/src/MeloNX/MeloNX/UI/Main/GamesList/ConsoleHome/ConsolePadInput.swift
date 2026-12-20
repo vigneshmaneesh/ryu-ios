@@ -20,7 +20,19 @@ private nonisolated struct ConsolePadKey: PreferenceKey {
     }
 }
 
+extension EnvironmentValues {
+    // Only the pause overlay and its sheets inherit this live binding.
+    @Entry var consolePauseMenuOpen: Binding<Bool>? = nil
+}
+
 extension View {
+    func consolePauseInput(open: Binding<Bool>) -> some View {
+        backgroundPreferenceValue(ConsolePadKey.self) { target in
+            ConsolePadHost(target: target)
+        }
+        .environment(\.consolePauseMenuOpen, open)
+    }
+
     func consoleNavigation(isActive: Bool = true, panel: Bool = false,
                            _ send: @escaping @MainActor (MenuNavigation) -> Void) -> some View {
         background {
@@ -59,13 +71,20 @@ private struct ConsolePadHost: View {
     let target: ConsolePadTarget?
     var inSheet = false
     var waitingForJIT = false
+    @Environment(\.consolePauseMenuOpen) private var pauseMenu
     @StateObject private var reader = ConsolePadReader()
 
     private var acceptsInput: Bool {
-        switch RyujinxController.shared.isRunning {
-        case .stopped where !waitingForJIT: break
-        case .started(_, .noJIT) where waitingForJIT: break
-        default: return false
+        let session = RyujinxController.shared
+        if let pauseMenu {
+            guard pauseMenu.wrappedValue, session.isRunning.isRunning(),
+                  session.wasManuallyPaused, session.isPaused else { return false }
+        } else {
+            switch session.isRunning {
+            case .stopped where !waitingForJIT: break
+            case .started(_, .noJIT) where waitingForJIT: break
+            default: return false
+            }
         }
         if !inSheet { return !ConsoleUIKit.isPresenting }
         guard let sheet = MainViewController.current?.presentedViewController else { return false }
@@ -82,7 +101,7 @@ private struct ConsolePadHost: View {
                     reader.suspend()
                     return
                 }
-                if let command = reader.read(layer: target.layer) { target.send(command) }
+                if let command = reader.read(layer: target.layer, paused: pauseMenu != nil) { target.send(command) }
             }
             .onDisappear { reader.suspend() }
     }
@@ -101,7 +120,7 @@ private final class ConsolePadReader: ObservableObject {
         states.removeAll(keepingCapacity: true)
     }
 
-    func read(layer current: Int) -> MenuNavigation? {
+    func read(layer current: Int, paused: Bool) -> MenuNavigation? {
         if layer != current {
             states.removeAll(keepingCapacity: true)
             layer = current
@@ -141,7 +160,7 @@ private final class ConsolePadReader: ObservableObject {
             }
             let axes = mapping.leftStick.apply(x: stick?.xAxis.value ?? 0, y: stick?.yAxis.value ?? 0)
             let next = states[ObjectIdentifier(pad), default: ConsolePadState()]
-                .sample(buttons: pressed, x: axes.x, y: axes.y, now: now)
+                .sample(buttons: pressed, x: axes.x, y: axes.y, now: now, actionsOnRelease: paused)
             // Update all pads even when another controller already sent a command this frame.
             if event == nil { event = next }
         }

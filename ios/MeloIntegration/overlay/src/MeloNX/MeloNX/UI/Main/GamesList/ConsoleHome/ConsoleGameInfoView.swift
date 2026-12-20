@@ -163,7 +163,9 @@ struct ConsoleGameInfoView: View {
                     action.run()
                 } label: {
                     VStack(spacing: 4) {
-                        Image(systemName: action.symbol).font(.body.weight(.semibold))
+                        if let symbol = action.symbol {
+                            Image(systemName: symbol).font(.body.weight(.semibold))
+                        }
                         Text(action.title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .frame(maxWidth: .infinity, minHeight: 54)

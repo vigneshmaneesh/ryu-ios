@@ -59,5 +59,20 @@ struct ConsolePadChecks {
         precondition(step(y: 0.1, at: 3) == nil)
         precondition(step(y: -0.9, at: 4) == .down)
         print("PASS console pad press/release, held input on resume, directions and repeat timing")
+
+        for button in [MenuNavigation.confirm, .cancel] {
+            var paused = ConsolePadState()
+            func sample(_ command: MenuNavigation?) -> MenuNavigation? {
+                paused.sample(buttons: command?.bit ?? 0, x: 0, y: 0, now: 0, actionsOnRelease: true)
+            }
+            precondition(sample(button) == nil && sample(nil) == nil)
+            precondition(sample(button) == nil && sample(button) == nil)
+            precondition(sample(nil) == button && sample(nil) == nil)
+            precondition(sample(button) == nil && sample(.down) == .down && sample(nil) == nil)
+            precondition(sample(button) == nil)
+            paused = ConsolePadState()
+            precondition(sample(nil) == nil)
+        }
+        print("PASS pause menu actions fire once on release and reset on suspension")
     }
 }

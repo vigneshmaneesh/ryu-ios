@@ -289,7 +289,7 @@ enum RyuBuildInfo {{
                 manager.currentTheme.backgroundStyle == .systemDefault ? nil : manager.currentTheme.isDark ? .dark : .light
             )
     }
-''', '''            .preferredColorScheme(resolvedColorScheme)
+''', '''            .modifier(ConsoleAppearance(scheme: resolvedColorScheme))
     }
 
     private var resolvedColorScheme: ColorScheme? {
@@ -302,6 +302,13 @@ enum RyuBuildInfo {{
         }
     }
 ''')
+    # Rotation must not clear the window's explicit appearance.
+    edit(swift + 'Common/OrientationManager.swift',
+         '        AlertHandlers.topWindow().overrideUserInterfaceStyle = .unspecified\n', '')
+    edit(themes, 'private struct ThemedBackgroundView: View {',
+         'private struct ThemedBackgroundView: View {\n    @AppStorage("consoleAppearance") private var appearance = ""')
+    edit(themes, 'manager.currentTheme.backgroundStyle.makeBackground()',
+         '(appearance.isEmpty ? manager.currentTheme.backgroundStyle : BackgroundStyle.systemDefault).makeBackground()')
     # The add-on managers open from the console Options panel; B closes them like Settings' sheets.
     for sheet in ['DLCManagerSheet', 'UpdateManagerSheet', 'ModsManagerSheet']:
         edit(games, f'                {sheet}(game: game)\n',
@@ -1002,7 +1009,7 @@ def prepare(offline=False):
                       cpu_tables='multi-level on iOS for both CPU backends; no 1 TiB sparse reservation',
                       cpu_backport='Ryubing 1.3.356 A32 single-precision less-than comparison fix; PTC version 7032',
                       ryubing_1411_backports='am IApplicationFunctions GetCacheStorageMax (#217); DMA launch parameters, no-transfer launches and constant remap fills (#221, fill sizing corrected)',
-                      in_game_menu='32-point top-edge strip reveals safe corner icon for 6 seconds; non-cancelling touch observer; session-only live docked mode toggle',
+                      in_game_menu='touch opens the pause menu; controller navigation only while manually paused and the menu is open; session-only live docked mode toggle',
                       profiles='engine-backed selection and edits preserve profile IDs; refresh restores the selected profile',
                       photos='add-only Photos access; host screenshots and guest album captures use native image encoding; local copy survives denied access',
                       metalfx='Metal 4 spatial scaler where supported, with spatial compatibility fallback; temporal/depth data is not exposed',
@@ -1018,6 +1025,8 @@ def prepare(offline=False):
                       console_settings_layout='compact phone settings rows, category rail, adaptive values and description strip',
                       menu_buttons='A confirms and B goes back in console and classic menus, independently of gameplay remaps',
                       console_jit='console JIT launch page with provider-aware hints, manual retry, back and a passive AirPlay mirror',
+                      console_audio='20 original PCM menu effects rendered at packaging, independent menu volume',
+                      console_appearance='window and SwiftUI appearance follow Automatic, Light or Dark, including pause menu',
                       console_home_layout='dock of Add Game, Controllers page, LocalDevVPN via a Shortcuts shortcut (solid while its tunnel is up), JIT (solid while active), System, Settings and Reload, controller-selectable profile picture, balanced top and bottom margins, Appearance in place of Theme, About shows Ryu version and engine sources',
                       ryu_version=RYU_APP_VERSION, ryubing_version=RYU_VERSION, ryubing_backports=RYU_BACKPORTS,
                       console_audit_fixes='firmware avatars cannot crash or leak; battery HUD toggle; anisotropy Auto reachable; VoiceOver slider steps; B closes add-on managers; neutral controller and firmware wording',

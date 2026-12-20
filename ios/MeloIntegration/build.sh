@@ -37,6 +37,7 @@ xcodebuild -project "$source_root/src/MeloNX/MeloNX.xcodeproj" \
 app="$root/ios/build/melonx-derived/Build/Products/Release-iphoneos/MeloNX.app"
 test -f "$app/MeloNX"
 test -f "$app/Frameworks/Ryujinx.Library.dylib"
+python3 ios/MeloIntegration/menu_audio.py "$app/MenuSounds"
 mkdir -p "$app/SourceNotices"
 cp "$source_root/LICENSE.txt" "$source_root/README.md" "$source_root/integration-provenance.json" "$app/SourceNotices/"
 cp "$source_root/distribution/legal/THIRDPARTY.md" "$app/SourceNotices/"

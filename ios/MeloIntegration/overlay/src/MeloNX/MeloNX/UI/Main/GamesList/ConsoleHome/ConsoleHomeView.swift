@@ -175,8 +175,8 @@ struct ConsoleHomeView<GameMenu: View>: View {
             }
         }
         .overlay {
-            // The launch zoom ends on black, which the emulator's loading screen continues from.
-            Color.black
+            // Match the loading screen through the launch fade.
+            palette.background
                 .ignoresSafeArea()
                 .opacity(launchingKey == nil ? 0 : 1)
                 .allowsHitTesting(launchingKey != nil)
@@ -975,7 +975,7 @@ enum ConsoleHomePage: Equatable {
 struct ConsoleAction: Identifiable {
     let id: String
     let title: String
-    let symbol: String
+    let symbol: String?
     let destructive: Bool
     /// Actions that swap to another panel keep it open; the rest close it first.
     let keepsPanel: Bool
@@ -983,7 +983,7 @@ struct ConsoleAction: Identifiable {
     let checked: Bool
     let run: () -> Void
 
-    init(_ title: String, _ symbol: String, id: String? = nil, destructive: Bool = false, keepsPanel: Bool = false,
+    init(_ title: String, _ symbol: String?, id: String? = nil, destructive: Bool = false, keepsPanel: Bool = false,
          checked: Bool = false, run: @escaping () -> Void) {
         self.id = id ?? title
         self.title = title
@@ -1562,8 +1562,10 @@ struct ConsolePanelView: View {
                                     choose(action)
                                 } label: {
                                     HStack(spacing: 12 * s) {
-                                        Image(systemName: action.symbol)
-                                            .frame(width: 24 * s)
+                                        if let symbol = action.symbol {
+                                            Image(systemName: symbol)
+                                                .frame(width: 24 * s)
+                                        }
                                         Text(action.title)
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.8)
@@ -1590,6 +1592,7 @@ struct ConsolePanelView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(action.checked ? .isSelected : [])
                                 .id(index)
                             }
                         }

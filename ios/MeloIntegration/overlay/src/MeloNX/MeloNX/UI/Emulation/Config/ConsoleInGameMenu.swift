@@ -3,8 +3,8 @@
 //  MeloNX
 //
 //  Ryu integration: the in-game menu used while Console Home is on. The game is paused
-//  underneath, dimmed, with one calm card in the middle. Touch only: nothing here reads a
-//  controller, so the game keeps every button press (owner rule: no menu listeners during play).
+//  underneath. Touch opens it. The pause-only input host routes the controller
+//  to the visible page while the menu owns the pause.
 //  EmulationView owns pausing, resuming and closing the game; this view only reports the choice.
 //
 
@@ -35,6 +35,8 @@ struct ConsoleInGameMenu: View {
     @ObservedObject private var liveRender = LiveRenderSettings.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.colorScheme) private var scheme
+    @State private var focus = "resume"
     @State private var page: Page = .main
     @State private var showControllers = false
     @State private var appeared = false
@@ -55,8 +57,7 @@ struct ConsoleInGameMenu: View {
         self.onExit = onExit
     }
 
-    /// The menu always uses the dark console look, whatever the system appearance.
-    private var palette: ConsolePalette { ConsolePalette(.dark) }
+    private var palette: ConsolePalette { ConsolePalette(scheme) }
 
     private static let notReady = "Available once the game has loaded"
 
@@ -75,7 +76,9 @@ struct ConsoleInGameMenu: View {
                     .frame(width: geo.size.width, height: geo.size.height)
             }
         }
-        .environment(\.colorScheme, .dark)
+        .consoleNavigation(isActive: !showControllers) { handle($0) }
+        .allowsHitTesting(!showControllers)
+        .accessibilityHidden(showControllers)
         .fontDesign(.rounded)
         .accessibilityAction(.escape) { goBack() }
         .onAppear {
@@ -83,10 +86,10 @@ struct ConsoleInGameMenu: View {
                 appeared = true
             }
         }
-        // Outside the dark environment and the rounded font, so the controller list keeps the app's
-        // usual look (the same sheet as the classic menu's Configure Controllers).
-        .sheet(isPresented: $showControllers) {
-            InGameControllerSelection()
+        .overlay {
+            if showControllers {
+                ConsoleSettingsView(controllersOnly: true) { showControllers = false }
+            }
         }
     }
 
@@ -119,10 +122,20 @@ struct ConsoleInGameMenu: View {
                 .frame(height: 1)
             ViewThatFits(in: .vertical) {
                 pageContent(s)
-                ScrollView {
-                    pageContent(s)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        pageContent(s)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .contentMargins(.vertical, 6, for: .scrollContent)
+                    .task(id: focus) {
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+                            proxy.scrollTo(focus)
+                        }
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
             Rectangle()
                 .fill(palette.separator)
@@ -198,20 +211,20 @@ struct ConsoleInGameMenu: View {
     }
 
     private func footer(_ s: CGFloat) -> some View {
-        let note: String = page == .confirmClose ? "Choose an option" : "Tap to choose"
         let backTitle: String = page == .main ? "Back to Game" : "Back"
         return HStack(spacing: 12 * s) {
-            Text(note)
-                .font(.system(size: 13 * s, weight: .medium, design: .rounded))
-                .foregroundStyle(palette.secondaryInk)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            Button { handle(.confirm) } label: {
+                ConsoleHint(symbol: "a.circle.fill", text: "Select", size: 13 * s)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.ink)
             Spacer(minLength: 8 * s)
             Button {
                 goBack()
             } label: {
-                // Not a controller glyph: the menu is touch only and never reads a controller.
-                ConsoleHint(symbol: "chevron.backward.circle.fill", text: backTitle, size: 13 * s)
+                ConsoleHint(symbol: "b.circle.fill", text: backTitle, size: 13 * s)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .frame(minHeight: 44)
@@ -232,10 +245,10 @@ struct ConsoleInGameMenu: View {
     private func pageContent(_ s: CGFloat) -> some View {
         switch page {
         case .main:
-            mainRows(s)
+            itemList(mainItems, scale: s)
                 .transition(.opacity)
         case .resolution:
-            resolutionRows(s)
+            itemList(resolutionItems, scale: s)
                 .transition(.opacity)
         case .confirmClose:
             confirmClose(s)
@@ -243,111 +256,137 @@ struct ConsoleInGameMenu: View {
         }
     }
 
-    private func mainRows(_ s: CGFloat) -> some View {
-        let hudOn = nativeSettings.performacehud(false).projectedValue.wrappedValue
-        return VStack(spacing: 6 * s) {
-            row("resume", "Resume", symbol: "play.fill", s: s) {
-                ConsoleSounds.play(.select)
-                onExit(.resume)
-            }
-
-            row("docked", "Docked Mode", symbol: "dock.rectangle",
-                detail: canSwitchDockedMode ? nil : Self.notReady,
-                trailing: .toggle(ryujinxController.isSessionDocked),
-                enabled: canSwitchDockedMode, s: s) {
-                toggleDocked()
-            }
-
-            if liveRender.isActive {
-                row("resolution", "Resolution & Upscaler", symbol: "aspectratio",
-                    detail: canSwitchDockedMode ? nil : Self.notReady,
-                    trailing: .chevron, enabled: canSwitchDockedMode, s: s) {
-                    ConsoleSounds.play(.open)
-                    savedRender = false
-                    show(.resolution)
-                }
-            }
-
-            row("performance", "Performance Overlay", symbol: "gauge.with.dots.needle.50percent",
-                trailing: .toggle(hudOn), s: s) {
-                togglePerformanceOverlay()
-            }
-
-            row("screenshot", "Save Screenshot", symbol: "camera",
-                detail: canSwitchDockedMode ? "Saves the game screen to Photos" : Self.notReady,
-                enabled: canSwitchDockedMode, s: s) {
-                ConsoleSounds.play(.select)
-                onExit(.screenshot)
-            }
-
-            row("controllers", "Controllers", symbol: "gamecontroller", trailing: .chevron, s: s) {
-                ConsoleSounds.play(.open)
-                showControllers = true
-            }
-
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                row("rotation", "Rotation Lock", symbol: rotationLocked ? "lock" : "lock.open",
-                    trailing: .toggle(rotationLocked), s: s) {
-                    toggleRotationLock()
-                }
-            }
-
-            row("close", "Close Game", symbol: "xmark.circle", destructive: true, s: s) {
-                ConsoleSounds.play(.open)
-                show(.confirmClose)
-            }
-        }
-        .padding(.horizontal, 12 * s)
-        .padding(.vertical, 10 * s)
+    // Touch and controller selection use the same ordered list and actions.
+    private struct Item: Identifiable {
+        let id: String
+        let title: String
+        var symbol: String? = nil
+        var detail: String? = nil
+        var trailing: RowLabel.Trailing = .plain
+        var destructive = false
+        var enabled = true
+        var section: String? = nil
+        let action: () -> Void
     }
 
-    /// Mirrors the classic Resolution & Upscaler menu: changes apply to the running game, Save keeps them.
-    private func resolutionRows(_ s: CGFloat) -> some View {
+    private var mainItems: [Item] {
+        let hudOn = nativeSettings.performacehud(false).projectedValue.wrappedValue
+        var items: [Item] = []
+        func add(_ id: String, _ title: String, symbol: String, detail: String? = nil,
+                 trailing: RowLabel.Trailing = .plain, destructive: Bool = false,
+                 enabled: Bool = true, action: @escaping () -> Void) {
+            items.append(Item(id: id, title: title, symbol: symbol, detail: detail,
+                              trailing: trailing, destructive: destructive, enabled: enabled, action: action))
+        }
+
+        add("resume", "Resume", symbol: "play.fill") {
+            ConsoleSounds.play(.select)
+            onExit(.resume)
+        }
+
+        add("docked", "Docked Mode", symbol: "dock.rectangle",
+            detail: canSwitchDockedMode ? nil : Self.notReady,
+            trailing: .toggle(ryujinxController.isSessionDocked),
+            enabled: canSwitchDockedMode) {
+            toggleDocked()
+        }
+
+        if liveRender.isActive {
+            add("resolution", "Resolution & Upscaler", symbol: "aspectratio",
+                detail: canSwitchDockedMode ? nil : Self.notReady,
+                trailing: .chevron, enabled: canSwitchDockedMode) {
+                ConsoleSounds.play(.open)
+                savedRender = false
+                show(.resolution)
+            }
+        }
+
+        add("performance", "Performance Overlay", symbol: "gauge.with.dots.needle.50percent",
+            trailing: .toggle(hudOn)) {
+            togglePerformanceOverlay()
+        }
+
+        add("screenshot", "Save Screenshot", symbol: "camera",
+            detail: canSwitchDockedMode ? "Saves the game screen to Photos" : Self.notReady,
+            enabled: canSwitchDockedMode) {
+            ConsoleSounds.play(.select)
+            onExit(.screenshot)
+        }
+
+        add("controllers", "Controllers", symbol: "gamecontroller", trailing: .chevron) {
+            ConsoleSounds.play(.open)
+            showControllers = true
+        }
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            add("rotation", "Rotation Lock", symbol: rotationLocked ? "lock" : "lock.open",
+                trailing: .toggle(rotationLocked)) {
+                toggleRotationLock()
+            }
+        }
+
+        add("close", "Close Game", symbol: "xmark.circle", destructive: true) {
+            ConsoleSounds.play(.open)
+            show(.confirmClose)
+        }
+
+        return items
+    }
+
+    private var resolutionItems: [Item] {
         let docked = ryujinxController.isSessionDocked
         let selected = liveRender.selectedChoiceId
-        let currentFilter = liveRender.filter
-        let saveTitle = liveRender.saveTarget(ryujinxController) == .game
+        var items: [Item] = []
+        for (index, choice) in liveRender.choices.enumerated() {
+            items.append(Item(id: "resolution.\(choice.id)", title: liveRender.label(for: choice, docked: docked),
+                              trailing: .check(choice.id == selected), section: index == 0 ? "Render Resolution" : nil,
+                              action: { pickResolution(choice.id) }))
+        }
+        for (index, filter) in ScalingFilter.allCases.enumerated() {
+            items.append(Item(id: "upscaler.\(filter.id)", title: filter.displayName,
+                              trailing: .check(filter == liveRender.filter), section: index == 0 ? "Upscaler" : nil,
+                              action: { pickFilter(filter) }))
+        }
+        let title = liveRender.saveTarget(ryujinxController) == .game
             ? "Save to This Game's Settings" : "Save to Global Settings"
-        return VStack(alignment: .leading, spacing: 6 * s) {
-            VStack(alignment: .leading, spacing: 3 * s) {
-                Text("Resolution & Upscaler")
-                    .font(.system(size: 17 * s, weight: .semibold, design: .rounded))
-                    .foregroundStyle(palette.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Text("Changes show as soon as the game resumes. Save keeps them for next time.")
-                    .font(.system(size: 13 * s, design: .rounded))
-                    .foregroundStyle(palette.secondaryInk)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 6 * s)
-            .padding(.bottom, 2 * s)
+        items.append(Item(id: "resolution.save", title: savedRender ? "Saved" : title,
+                          symbol: "square.and.arrow.down", trailing: savedRender ? .check(true) : .plain, action: {
+            liveRender.save(to: ryujinxController)
+            ConsoleSounds.play(.select)
+            withAnimation(.easeOut(duration: 0.15)) { savedRender = true }
+        }))
+        return items
+    }
 
-            sectionLabel("Render Resolution", s)
-            ForEach(liveRender.choices) { choice in
-                row("resolution.\(choice.id)", liveRender.label(for: choice, docked: docked),
-                    trailing: .check(choice.id == selected), s: s) {
-                    pickResolution(choice.id)
+    private func itemList(_ items: [Item], scale s: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 6 * s) {
+            if page == .resolution {
+                VStack(alignment: .leading, spacing: 3 * s) {
+                    Text("Resolution & Upscaler")
+                        .font(.system(size: 17 * s, weight: .semibold, design: .rounded))
+                        .foregroundStyle(palette.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Changes show as soon as the game resumes. Save keeps them for next time.")
+                        .font(.system(size: 13 * s, design: .rounded))
+                        .foregroundStyle(palette.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.horizontal, 6 * s)
+                .padding(.bottom, 2 * s)
             }
-
-            sectionLabel("Upscaler", s)
-            ForEach(ScalingFilter.allCases) { filter in
-                row("upscaler.\(filter.id)", filter.displayName,
-                    trailing: .check(filter == currentFilter), s: s) {
-                    pickFilter(filter)
+            ForEach(items) { item in
+                VStack(spacing: 6 * s) {
+                    if let section = item.section { sectionLabel(section, s) }
+                    row(item, scale: s)
                 }
-            }
-
-            Spacer().frame(height: 4 * s)
-            row("resolution.save", savedRender ? "Saved" : saveTitle, symbol: "square.and.arrow.down",
-                trailing: savedRender ? .check(true) : .plain, s: s) {
-                liveRender.save(to: ryujinxController)
-                ConsoleSounds.play(.select)
-                withAnimation(.easeOut(duration: 0.15)) { savedRender = true }
+                .id(item.id)
             }
         }
         .padding(.horizontal, 12 * s)
         .padding(.vertical, 10 * s)
+        .onChange(of: items.filter(\.enabled).map(\.id)) { _, ids in
+            if !ids.contains(focus), let first = ids.first { focus = first }
+        }
     }
 
     private func confirmClose(_ s: CGFloat) -> some View {
@@ -368,26 +407,24 @@ struct ConsoleInGameMenu: View {
             .accessibilityElement(children: .combine)
 
             HStack(spacing: 10 * s) {
-                Button {
-                    ConsoleSounds.play(.back)
-                    show(.main)
-                } label: {
+                Button { goBack() } label: {
                     Text("Cancel")
                         .font(.system(size: 16 * s, weight: .semibold, design: .rounded))
                         .foregroundStyle(palette.ink)
                 }
                 .buttonStyle(PillStyle(fill: palette.surfaceFocused, scale: s, reduceMotion: reduceMotion))
+                .overlay { if focus == "cancel" { ConsoleSelectionRing(cornerRadius: 18 * s, width: 3) } }
+                .id("cancel")
                 .accessibilityIdentifier("emulation.console-menu.close.cancel")
 
-                Button {
-                    ConsoleSounds.play(.select)
-                    onExit(.closeGame)
-                } label: {
+                Button { confirmExit() } label: {
                     Text("Close Game")
                         .font(.system(size: 16 * s, weight: .semibold, design: .rounded))
                         .foregroundStyle(Color.white)
                 }
                 .buttonStyle(PillStyle(fill: palette.destructive.opacity(0.85), scale: s, reduceMotion: reduceMotion))
+                .overlay { if focus == "confirm" { ConsoleSelectionRing(cornerRadius: 18 * s, width: 3) } }
+                .id("confirm")
                 .accessibilityIdentifier("emulation.console-menu.close.confirm")
             }
             .padding(.top, 4 * s)
@@ -409,24 +446,83 @@ struct ConsoleInGameMenu: View {
 
     // MARK: - Rows
 
-    private func row(_ id: String, _ title: String, symbol: String? = nil, detail: String? = nil,
-                     trailing: RowLabel.Trailing = .plain, destructive: Bool = false,
-                     enabled: Bool = true, s: CGFloat, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            RowLabel(title: title, symbol: symbol, detail: detail, trailing: trailing,
-                     destructive: destructive, palette: palette, scale: s)
+    private func row(_ item: Item, scale s: CGFloat) -> some View {
+        Button {
+            focus = item.id
+            item.action()
+        } label: {
+            RowLabel(title: item.title, symbol: item.symbol, detail: item.detail, trailing: item.trailing,
+                     destructive: item.destructive, palette: palette, scale: s)
         }
         .buttonStyle(RowStyle(palette: palette, scale: s, reduceMotion: reduceMotion))
-        .disabled(!enabled)
-        .accessibilityValue(trailing.accessibilityValue)
-        .accessibilityAddTraits(trailing.isSelected ? .isSelected : [])
-        .accessibilityIdentifier("emulation.console-menu.\(id)")
+        .overlay {
+            if focus == item.id && item.enabled {
+                ConsoleSelectionRing(cornerRadius: 14 * s, width: 3)
+                    .allowsHitTesting(false)
+            }
+        }
+        .disabled(!item.enabled)
+        .accessibilityValue(item.trailing.accessibilityValue)
+        .accessibilityAddTraits(item.trailing.isSelected ? .isSelected : [])
+        .accessibilityIdentifier("emulation.console-menu.\(item.id)")
     }
 
     // MARK: - Actions
 
+    private func handle(_ event: MenuNavigation) {
+        guard !showControllers, !ConsoleUIKit.isPresenting, ryujinxController.isPaused,
+              ryujinxController.wasManuallyPaused else { return }
+        if event == .cancel { goBack(); return }
+        if page == .confirmClose {
+            switch event {
+            case .left, .up: move(to: "cancel")
+            case .right, .down: move(to: "confirm")
+            case .confirm:
+                if focus == "confirm" { confirmExit() } else { goBack() }
+            default: break
+            }
+            return
+        }
+        let items = (page == .main ? mainItems : resolutionItems).filter(\.enabled)
+        guard let index = items.firstIndex(where: { $0.id == focus }) else {
+            if let first = items.first { move(to: first.id) }
+            return
+        }
+        switch event {
+        case .up, .down:
+            let next = index + (event == .up ? -1 : 1)
+            guard items.indices.contains(next) else { ConsoleSounds.play(.bump); return }
+            move(to: items[next].id)
+        case .left, .right:
+            if case .toggle(let on) = items[index].trailing, on != (event == .right) {
+                items[index].action()
+            }
+        case .confirm: items[index].action()
+        default: break
+        }
+    }
+
+    private func move(to id: String) {
+        guard focus != id else { return }
+        focus = id
+        ConsoleSounds.play(.move)
+    }
+
+    private func confirmExit() {
+        ConsoleSounds.play(.select)
+        onExit(.closeGame)
+    }
+
     private func show(_ next: Page) {
-        withAnimation(ConsoleMotion.page(reduceMotion: reduceMotion)) { page = next }
+        let previous = page
+        withAnimation(ConsoleMotion.page(reduceMotion: reduceMotion)) {
+            page = next
+            switch next {
+            case .main: focus = previous == .resolution ? "resolution" : "close"
+            case .resolution: focus = "resolution.\(liveRender.selectedChoiceId)"
+            case .confirmClose: focus = "cancel"
+            }
+        }
     }
 
     /// Footer Back and the VoiceOver escape gesture: one step back, or out of the menu from the first list.

@@ -21,7 +21,7 @@ struct EmulationView: View {
     @State var isConnected = false
     @State private var isMenuVisible = false
     @State private var hideMenuTask: Task<Void, Never>?
-    /// Console Home's in-game menu (touch only; it never reads a controller).
+    /// Only a touch opens this menu. Pad navigation ends before the game resumes.
     @State private var isConsoleMenuOpen = false
     @State private var consoleRotationLock = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -121,12 +121,13 @@ struct EmulationView: View {
                                   rotationLocked: $consoleRotationLock,
                                   ryujinxController: ryujinxController,
                                   onExit: { handleConsoleMenuExit($0) })
+                    .consolePauseInput(open: $isConsoleMenuOpen)
                     .transition(.opacity)
             }
         }
     }
 
-    /// Console Home continues its launch fade on black with ConsoleLoadingView, which fades out on
+    /// Console Home continues its launch fade with ConsoleLoadingView, which fades out on
     /// the first frame; otherwise the classic overlay is shown exactly as before. Only one of the
     /// two is mounted, so only one registers the shader/PTC progress callback.
     @ViewBuilder

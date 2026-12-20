@@ -7,13 +7,15 @@ nonisolated enum MenuNavigation: Int, CaseIterable, Hashable {
 }
 
 nonisolated struct ConsolePadState {
+    private var pendingAction: MenuNavigation?
     private var previous: UInt16?
     private var stick: MenuNavigation?
     private var nextRepeat = Double.infinity
 
     // A new controller or newly dismissed picker must see a release before a
     // held button can activate anything. Moving the stick repeats after a delay.
-    mutating func sample(buttons: UInt16, x: Float, y: Float, now: Double) -> MenuNavigation? {
+    mutating func sample(buttons: UInt16, x: Float, y: Float, now: Double,
+                         actionsOnRelease: Bool = false) -> MenuNavigation? {
         let last = previous
         previous = buttons
         let magnitude = max(abs(x), abs(y))
@@ -31,7 +33,19 @@ nonisolated struct ConsolePadState {
         let pressed = buttons & ~last
         if pressed != 0 {
             nextRepeat = .infinity
-            return MenuNavigation.allCases.first { pressed & $0.bit != 0 }
+            let command = MenuNavigation.allCases.first { pressed & $0.bit != 0 }
+            pendingAction = nil
+            // Do not resume a paused game with the menu's A or B still down.
+            if actionsOnRelease, command == .confirm || command == .cancel {
+                pendingAction = command
+                return nil
+            }
+            return command
+        }
+        if let pendingAction {
+            guard buttons & pendingAction.bit == 0 else { return nil }
+            self.pendingAction = nil
+            return pendingAction
         }
         guard let direction else { return nil }
         if moved {

@@ -131,6 +131,7 @@ struct ConsoleSettingsView: View {
     let scope: ConsoleSettingsScope
     /// The home dock's Controllers page: only the Controllers rows, without the category rail.
     let controllersOnly: Bool
+    @Environment(\.consolePauseMenuOpen) private var pauseMenu
     let onClose: () -> Void
 
     @EnvironmentObject private var ryujinxController: RyujinxController
@@ -603,6 +604,13 @@ struct ConsoleSettingsView: View {
     // MARK: Lifecycle (same as the originals)
 
     private func appear() {
+        if pauseMenu != nil {
+            // Match InGameControllerSelection. Reloading global settings here
+            // would replace configuration belonging to the running game.
+            controllerManager.refreshControllersList()
+            focus = ConsoleFocus.first(in: currentRows)
+            return
+        }
         switch scope {
         case .global:
             ryujinxController.loadConfig()
@@ -617,6 +625,10 @@ struct ConsoleSettingsView: View {
     }
 
     private func disappear() {
+        if pauseMenu != nil {
+            controllerManager.refreshControllersList(true)
+            return
+        }
         switch scope {
         case .global:
             ryujinxController.saveConfig()
@@ -916,6 +928,7 @@ struct ConsoleSettingsView: View {
             })
         }
 
+        if pauseMenu != nil { return rows }
         rows.append(.header("controllers.onscreen.header", "Global On-Screen Controller"))
         rows.append(.link("controllers.layout", "Edit Layout", symbol: "formfitting.gamecontroller",
                           detail: "Move and resize the on-screen controller's buttons for every game.") {

@@ -2,8 +2,7 @@
 //  ConsoleLoadingView.swift
 //  MeloNX
 //
-//  Ryu integration: the console-style launch screen. It continues the home screen's fade to
-//  black with the game's cover, its title, a thin shader/PTC progress bar and a small spinner.
+//  Ryu integration: the console-style launch screen. It continues the home screen's fade with the game's cover, its title, a thin shader/PTC progress bar and a small spinner.
 //  Shown by EmulationView while Settings > Console Home is on, in place of LoadingOverlayView.
 //
 //  Mounted during emulation, so it is visual only: no controller listener, no gestures and no
@@ -25,8 +24,8 @@ struct ConsoleLoadingView: View {
     @State private var registered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The same light blue as the console palette's title colour.
-    private static let fillColor = Color(red: 0.47, green: 0.68, blue: 1.0)
+    @Environment(\.colorScheme) private var scheme
+    private var palette: ConsolePalette { ConsolePalette(scheme) }
 
     init(game: GameInfo?) {
         self.game = game
@@ -35,7 +34,7 @@ struct ConsoleLoadingView: View {
     var body: some View {
         if vm.isLoading {
             ZStack {
-                Color.black
+                palette.background
                     .ignoresSafeArea()
 
                 GeometryReader { geo in
@@ -62,7 +61,7 @@ struct ConsoleLoadingView: View {
 
                 Text(titleText)
                     .font(.system(size: titleSize(side: side), weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.ink)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.8)
@@ -113,7 +112,7 @@ struct ConsoleLoadingView: View {
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    .strokeBorder(palette.separator, lineWidth: 1)
             }
             .accessibilityHidden(true)
     }
@@ -127,10 +126,10 @@ struct ConsoleLoadingView: View {
                 .scaledToFill()
         } else {
             ZStack {
-                Color(white: 0.16)
+                palette.tilePlaceholder
                 Image(systemName: "gamecontroller.fill")
                     .font(.system(size: side * 0.24))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(palette.secondaryInk)
             }
         }
     }
@@ -151,9 +150,9 @@ struct ConsoleLoadingView: View {
         return VStack(spacing: 8) {
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.white.opacity(0.15))
+                    .fill(palette.ink.opacity(0.15))
                 Capsule()
-                    .fill(Self.fillColor)
+                    .fill(palette.title)
                     .frame(width: width * ratio)
             }
             .frame(width: width, height: 4)
@@ -161,7 +160,7 @@ struct ConsoleLoadingView: View {
 
             Text(progressText)
                 .font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.6))
+                .foregroundStyle(palette.secondaryInk)
                 .lineLimit(1)
         }
         .opacity(showing ? 1 : 0)
@@ -188,7 +187,7 @@ struct ConsoleLoadingView: View {
         ProgressView()
             .progressViewStyle(.circular)
             .controlSize(.regular)
-            .tint(Color.white.opacity(0.85))
+            .tint(palette.ink.opacity(0.85))
             .accessibilityLabel("Loading")
     }
 
