@@ -1018,10 +1018,6 @@ struct ConsoleSettingsView: View {
                             isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true },
                                           set: { UserDefaults.standard.set($0, forKey: "consoleHomeSounds") }),
                             detail: "Plays short sounds in the console menus when the cursor moves, a choice is made, a panel opens or closes and a game starts. Follows the silent switch."))
-        rows.append(.toggle("interface.startupintro", "Start-up Animation", symbol: "sparkles",
-                            isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleStartupIntro") as? Bool ?? true },
-                                          set: { UserDefaults.standard.set($0, forKey: "consoleStartupIntro") }),
-                            detail: "Plays a short animation when the app opens."))
         rows.append(.toggle("interface.startuppicker", "Choose User at Start-up", symbol: "person.2.fill",
                             isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleStartupUserPicker") as? Bool ?? true },
                                           set: { UserDefaults.standard.set($0, forKey: "consoleStartupUserPicker") }),

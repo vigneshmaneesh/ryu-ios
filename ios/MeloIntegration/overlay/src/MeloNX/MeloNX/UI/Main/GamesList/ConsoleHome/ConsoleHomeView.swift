@@ -70,7 +70,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
     /// The Shortcuts app could not be opened (it was removed); the VPN panel says so.
     @State private var shortcutsMissing = false
     @AppStorage(LocalDevVPNLink.setUpDefaultsKey) private var vpnShortcutSetUp = false
-    /// The once-per-launch start-up animation and user picker are over the home. Only the first home
+    /// The optional user picker appears over the home. Only the first home
     /// of the launch can get true: shouldShow() answers once per process (this initial value is
     /// re-evaluated on every init of the view, and every home after a game is a new view).
     @State private var showingStartup = ConsoleStartup.shouldShow()
@@ -185,7 +185,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
             }
         }
         // System notifications draw over pages and panels; they wait while a UIKit sheet, the launch
-        // zoom or the start-up screen is up, and the host clears them when a game starts.
+        // zoom or the user picker is up, and the host clears them when a game starts.
         .overlay {
             ConsoleToastHost(palette: palette,
                              visible: launchingKey == nil && activeSheet == nil && controllerEditor == nil

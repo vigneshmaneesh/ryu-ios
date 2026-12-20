@@ -2,8 +2,7 @@
 //  ConsoleSounds.swift
 //  MeloNX
 //
-//  Ryu integration: original console-style menu sounds. Each one is a few
-//  short sine "blips" synthesized here (no recorded or copied audio), written
+//  Original menu cues built from a soft mallet attack and a rounded tone, written
 //  once to Caches as a tiny WAV and played through System Sound Services. That
 //  path never touches the app's AVAudioSession (the emulator's), mixes with
 //  other audio, and follows the ring/silent switch like the old keyboard tick.
@@ -36,12 +35,10 @@ enum ConsoleSound: String, CaseIterable {
     case launch
     /// A system notification slid in (controller connected, firmware installed...).
     case notify
-    /// The start-up animation's jingle.
-    case startup
 }
 
 enum ConsoleSounds {
-    /// Settings > Home Menu Sounds (on by default).
+    /// Settings > Interface > Menu Sounds (on by default).
     static var isEnabled: Bool {
         UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true
     }
@@ -98,15 +95,15 @@ enum ConsoleSounds {
 private enum ConsoleSoundSynth {
     private static let rate = 44_100.0
     /// Bump when the recipes change, so old cached files are not reused.
-    private static let version = 1
+    private static let version = 2
 
     struct Note {
         var start: Double            // seconds from the beginning
         var length: Double           // seconds
         var from: Double             // Hz at the start
-        var to: Double? = nil        // Hz at the end (a glide), or steady
-        var gain: Double = 0.35
-        var partials: [(Double, Double)] = [(1, 1)]   // (frequency multiple, level)
+        var to: Double               // pitch settles here early in the note
+        var gain: Double
+        var strike: Double = 0.16    // short, woody overtone
     }
 
     static func file(for sound: ConsoleSound) -> URL? {
@@ -125,50 +122,49 @@ private enum ConsoleSoundSynth {
     }
 
     private static func recipe(_ sound: ConsoleSound) -> [Note] {
-        let bell: [(Double, Double)] = [(1, 1), (2, 0.22), (3, 0.07)]
+        // D major pentatonic. Keep the repeated taps short and dry. Confirm and
+        // back share a pair of notes, with the direction and weight reversed.
         switch sound {
         case .move:
-            return [Note(start: 0, length: 0.035, from: 2100, to: 1850, gain: 0.26, partials: [(1, 1), (2, 0.12)])]
+            return [Note(start: 0, length: 0.047, from: 740, to: 554, gain: 0.22, strike: 0.18),
+                    Note(start: 0, length: 0.032, from: 392, to: 294, gain: 0.10)]
         case .tab:
-            return [Note(start: 0, length: 0.045, from: 1480, to: 1360, gain: 0.30, partials: [(1, 1), (2, 0.15)])]
+            return [Note(start: 0, length: 0.066, from: 554, to: 440, gain: 0.27),
+                    Note(start: 0.010, length: 0.044, from: 622, to: 659, gain: 0.10)]
         case .select:
-            return [Note(start: 0, length: 0.07, from: 1040, to: 1240, gain: 0.40, partials: [(1, 1), (2, 0.28), (3, 0.08)]),
-                    Note(start: 0.024, length: 0.07, from: 1560, gain: 0.20, partials: bell)]
+            return [Note(start: 0, length: 0.079, from: 370, to: 440, gain: 0.32),
+                    Note(start: 0.028, length: 0.114, from: 622, to: 659, gain: 0.24)]
         case .back:
-            return [Note(start: 0, length: 0.085, from: 920, to: 600, gain: 0.38, partials: [(1, 1), (2, 0.18)])]
+            return [Note(start: 0, length: 0.055, from: 659, to: 622, gain: 0.19),
+                    Note(start: 0.022, length: 0.103, from: 494, to: 440, gain: 0.31)]
         case .open:
-            return [Note(start: 0, length: 0.06, from: 784, gain: 0.30, partials: bell),
-                    Note(start: 0.045, length: 0.13, from: 1175, gain: 0.32, partials: bell)]
+            return [Note(start: 0, length: 0.110, from: 262, to: 294, gain: 0.30),
+                    Note(start: 0.032, length: 0.115, from: 415, to: 440, gain: 0.23),
+                    Note(start: 0.068, length: 0.156, from: 554, to: 587, gain: 0.17, strike: 0.08)]
         case .close:
-            return [Note(start: 0, length: 0.05, from: 1175, gain: 0.28, partials: bell),
-                    Note(start: 0.04, length: 0.11, from: 784, gain: 0.30, partials: bell)]
+            return [Note(start: 0, length: 0.082, from: 587, to: 554, gain: 0.21),
+                    Note(start: 0.030, length: 0.120, from: 330, to: 294, gain: 0.34)]
         case .toggleOn:
-            return [Note(start: 0, length: 0.04, from: 1319, gain: 0.28, partials: bell),
-                    Note(start: 0.032, length: 0.08, from: 1976, gain: 0.26, partials: bell)]
+            return [Note(start: 0, length: 0.045, from: 415, to: 370, gain: 0.22, strike: 0.25),
+                    Note(start: 0.025, length: 0.076, from: 494, to: 587, gain: 0.26)]
         case .toggleOff:
-            return [Note(start: 0, length: 0.04, from: 1568, gain: 0.28, partials: bell),
-                    Note(start: 0.032, length: 0.08, from: 1047, gain: 0.28, partials: bell)]
+            return [Note(start: 0, length: 0.042, from: 587, to: 494, gain: 0.19, strike: 0.25),
+                    Note(start: 0.025, length: 0.069, from: 415, to: 370, gain: 0.28)]
         case .bump:
-            return [Note(start: 0, length: 0.07, from: 230, to: 165, gain: 0.55, partials: [(1, 1), (2, 0.35), (3, 0.12)])]
+            return [Note(start: 0, length: 0.080, from: 220, to: 147, gain: 0.45, strike: 0.35)]
         case .error:
-            let buzz: [(Double, Double)] = [(1, 1), (3, 0.28), (5, 0.1)]
-            return [Note(start: 0, length: 0.07, from: 349, gain: 0.34, partials: buzz),
-                    Note(start: 0.095, length: 0.09, from: 330, gain: 0.34, partials: buzz)]
+            return [Note(start: 0, length: 0.093, from: 330, to: 277, gain: 0.31, strike: 0.27),
+                    Note(start: 0.084, length: 0.128, from: 277, to: 220, gain: 0.36, strike: 0.25)]
         case .notify:
-            return [Note(start: 0, length: 0.09, from: 1319, gain: 0.26, partials: bell),
-                    Note(start: 0.075, length: 0.22, from: 1760, gain: 0.24, partials: bell)]
-        case .startup:
-            return [Note(start: 0, length: 0.16, from: 784, gain: 0.22, partials: bell),
-                    Note(start: 0.11, length: 0.16, from: 1047, gain: 0.22, partials: bell),
-                    Note(start: 0.22, length: 0.16, from: 1319, gain: 0.22, partials: bell),
-                    Note(start: 0.33, length: 0.14, from: 1175, gain: 0.20, partials: bell),
-                    Note(start: 0.44, length: 0.70, from: 1568, gain: 0.24, partials: bell),
-                    Note(start: 0.44, length: 0.70, from: 784, gain: 0.12, partials: bell)]
+            return [Note(start: 0, length: 0.162, from: 482, to: 494, gain: 0.22),
+                    Note(start: 0.065, length: 0.229, from: 720, to: 740, gain: 0.18, strike: 0.07),
+                    Note(start: 0.065, length: 0.205, from: 370, to: 370, gain: 0.11)]
         case .launch:
-            return [Note(start: 0, length: 0.12, from: 1047, gain: 0.26, partials: bell),
-                    Note(start: 0.07, length: 0.12, from: 1319, gain: 0.26, partials: bell),
-                    Note(start: 0.14, length: 0.12, from: 1568, gain: 0.26, partials: bell),
-                    Note(start: 0.21, length: 0.38, from: 2093, gain: 0.24, partials: bell)]
+            return [Note(start: 0, length: 0.153, from: 277, to: 294, gain: 0.32),
+                    Note(start: 0.050, length: 0.151, from: 440, to: 440, gain: 0.24),
+                    Note(start: 0.101, length: 0.152, from: 494, to: 494, gain: 0.20),
+                    Note(start: 0.164, length: 0.348, from: 587, to: 587, gain: 0.22, strike: 0.07),
+                    Note(start: 0.164, length: 0.318, from: 294, to: 294, gain: 0.14)]
         }
     }
 
@@ -178,20 +174,25 @@ private enum ConsoleSoundSynth {
         for note in notes {
             let first = Int(note.start * rate)
             let count = Int(note.length * rate)
-            let attack = 0.003 * rate, release = 0.004 * rate
+            let attack = 0.002 * rate, release = 0.006 * rate
             let tau = Double(count) / 4.5
-            var phase = 0.0
+            let decay = exp(-1.0 / tau)
+            let settle = exp(-1.0 / (rate * 0.006))
+            var body = 1.0, transient = 1.0, phase = 0.0
             for i in 0..<count where first + i < mix.count {
-                let progress = Double(i) / Double(count)
-                let freq = note.from + ((note.to ?? note.from) - note.from) * progress
+                let freq = note.to + (note.from - note.to) * transient
                 phase += 2 * .pi * freq / rate
-                var envelope = exp(-Double(i) / tau)
+                var envelope = body
                 if Double(i) < attack { envelope *= Double(i) / attack }
                 let remaining = Double(count - i)
                 if remaining < release { envelope *= remaining / release }
-                var sample = 0.0
-                for (multiple, level) in note.partials { sample += level * sin(phase * multiple) }
-                mix[first + i] += sample * envelope * note.gain
+                // The inharmonic part fades within a few milliseconds, leaving
+                // a soft fundamental with a little octave for phone speakers.
+                let tone = sin(phase) + 0.11 * sin(phase * 2)
+                let tap = note.strike * transient * sin(phase * 2.73)
+                mix[first + i] += (tone + tap) * envelope * note.gain
+                transient *= settle
+                body *= decay
             }
         }
         let peak = mix.map { Swift.abs($0) }.max() ?? 0
