@@ -29,7 +29,9 @@ struct ConsoleScreenSpace: ViewModifier {
     }
 
     let background: Color
+    var guideColor: Color? = nil
     @AppStorage(ConsoleScreenSpace.key) private var percent = ConsoleScreenSpace.full
+    @State private var showingGuide = false
 
     func body(content: Content) -> some View {
         let scale = CGFloat(Self.bounded(percent)) / CGFloat(Self.full)
@@ -39,6 +41,52 @@ struct ConsoleScreenSpace: ViewModifier {
             .clipShape(Rectangle().scale(scale < 1 ? 1 : 3))
             .scaleEffect(scale)
             .background(background.ignoresSafeArea())
+            // Measure the guide against the entire window, outside the menu's
+            // clip and transform. Buttons still respect the system safe area.
+            .onChange(of: percent) { _, _ in showingGuide = guideColor != nil }
+            .overlay {
+                if showingGuide, let guideColor {
+                    ConsoleScreenGuide(scale: scale, phone: UIDevice.current.userInterfaceIdiom == .phone)
+                        .stroke(guideColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .ignoresSafeArea(.container)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .task(id: percent) {
+                            do { try await Task.sleep(nanoseconds: 1_500_000_000) }
+                            catch { return }
+                            showingGuide = false
+                        }
+                }
+            }
+            .onChange(of: guideColor == nil) { _, hidden in
+                if hidden { showingGuide = false }
+            }
+    }
+}
+
+/// Follow rounded display corners at full size and tighten the arcs as the frame shrinks.
+private struct ConsoleScreenGuide: Shape {
+    let scale: CGFloat
+    let phone: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let inset = (1 - scale) / 2
+        let bounds = rect.insetBy(dx: 8 + rect.width * inset, dy: 8 + rect.height * inset)
+        var path = Path()
+        guard bounds.width > 0, bounds.height > 0 else { return path }
+        let radius = max(12, (phone ? 48 : 20) - min(rect.width, rect.height) * inset)
+        let r = min(radius, min(bounds.width, bounds.height) / 3)
+        for x in [bounds.minX, bounds.maxX] {
+            for y in [bounds.minY, bounds.maxY] {
+                let dx = x == bounds.minX ? r : -r
+                let dy = y == bounds.minY ? r : -r
+                path.move(to: CGPoint(x: x + dx, y: y))
+                path.addCurve(to: CGPoint(x: x, y: y + dy),
+                              control1: CGPoint(x: x + 0.45 * dx, y: y),
+                              control2: CGPoint(x: x, y: y + 0.45 * dy))
+            }
+        }
+        return path
     }
 }
 

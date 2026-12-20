@@ -2,7 +2,7 @@
 //  ConsoleSounds.swift
 //  MeloNX
 //
-//  Original menu cues built from filtered clicks and tuned resonances, written
+//  Original menu cues built from soft wooden taps and light chords, written
 //  once to Caches as a tiny WAV and played through System Sound Services. That
 //  path never touches the app's AVAudioSession (the emulator's), mixes with
 //  other audio, and follows the ring/silent switch like the old keyboard tick.
@@ -102,17 +102,14 @@ enum ConsoleSounds {
 private enum ConsoleSoundSynth {
     private static let rate = 44_100.0
     /// Bump when the recipes change, so old cached files are not reused.
-    private static let version = 3
+    private static let version = 4
 
     struct Note {
-        var start: Double            // seconds from the beginning
-        var length: Double           // seconds
-        var from: Double             // Hz at the start
-        var to: Double               // pitch settles here early in the note
-        var gain: Double
-        var strike: Double = 0.16    // strength of the short ringing partials
-        var click: Double = 0        // filtered contact noise
-        var glide: Double = 0.004    // pitch settling time, seconds
+        let start: Double            // seconds from the beginning
+        let length: Double           // seconds
+        let pitch: Double            // Hz
+        let gain: Double
+        let wood: Double             // 0 = clear note, 1 = muted wooden tap
     }
 
     static func file(for sound: ConsoleSound) -> URL? {
@@ -131,136 +128,122 @@ private enum ConsoleSoundSynth {
     }
 
     private static func recipe(_ sound: ConsoleSound) -> [Note] {
-        // The home rows step up in pitch from dock to avatar. Even the longest
-        // cursor sound clears before the next 160 ms controller repeat.
+        // Quiet taps for scrolling. Paired actions answer on the same 42 ms beat.
+        // Reserve longer, overlapping notes for pages, notifications and launch.
         switch sound {
         case .move:
-            return [Note(start: 0, length: 0.034, from: 1300, to: 988, gain: 0.19, strike: 0.30, click: 1.1),
-                    Note(start: 0.002, length: 0.032, from: 758, to: 784, gain: 0.09)]
+            return [Note(start: 0, length: 0.065, pitch: 988, gain: 0.197, wood: 1)]
         case .tab:
-            return [Note(start: 0, length: 0.044, from: 990, to: 784, gain: 0.22, strike: 0.28, click: 0.9),
-                    Note(start: 0.017, length: 0.060, from: 1070, to: 1175, gain: 0.132)]
+            return [Note(start: 0, length: 0.069, pitch: 746, gain: 0.203, wood: 0.9),
+                    Note(start: 0.016, length: 0.077, pitch: 1120, gain: 0.052, wood: 0.47)]
         case .adjust:
-            return [Note(start: 0, length: 0.024, from: 1390, to: 1109, gain: 0.17, strike: 0.26, click: 1.3)]
+            return [Note(start: 0, length: 0.048, pitch: 1100, gain: 0.142, wood: 0.97)]
         case .tile:
-            return [Note(start: 0, length: 0.044, from: 1270, to: 932, gain: 0.23, strike: 0.32, click: 1.2),
-                    Note(start: 0.001, length: 0.037, from: 714, to: 587, gain: 0.13),
-                    Note(start: 0.009, length: 0.054, from: 1550, to: 1319, gain: 0.078)]
+            return [Note(start: 0, length: 0.084, pitch: 900, gain: 0.229, wood: 1),
+                    Note(start: 0.011, length: 0.076, pitch: 1175, gain: 0.052, wood: 0.42)]
         case .dock:
-            return [Note(start: 0, length: 0.038, from: 910, to: 740, gain: 0.23, strike: 0.42, click: 1.4),
-                    Note(start: 0.003, length: 0.047, from: 580, to: 440, gain: 0.127)]
+            return [Note(start: 0, length: 0.072, pitch: 784, gain: 0.204, wood: 0.98),
+                    Note(start: 0.006, length: 0.052, pitch: 1180, gain: 0.048, wood: 0.68)]
         case .avatar:
-            return [Note(start: 0, length: 0.046, from: 880, to: 1175, gain: 0.19, click: 0.7, glide: 0.008),
-                    Note(start: 0.009, length: 0.049, from: 740, to: 784, gain: 0.13)]
-        // Confirm, back and toggles all land on the same 42 ms beat.
+            return [Note(start: 0, length: 0.078, pitch: 988, gain: 0.187, wood: 0.74),
+                    Note(start: 0.018, length: 0.084, pitch: 1175, gain: 0.074, wood: 0.2)]
         case .select:
-            return [Note(start: 0, length: 0.063, from: 980, to: 784, gain: 0.24, strike: 0.32, click: 1.2),
-                    Note(start: 0.042, length: 0.103, from: 1047, to: 1175, gain: 0.21, glide: 0.007),
-                    Note(start: 0.042, length: 0.089, from: 588, to: 587, gain: 0.11)]
+            return [Note(start: 0, length: 0.075, pitch: 784, gain: 0.255, wood: 0.92),
+                    Note(start: 0.042, length: 0.129, pitch: 1047, gain: 0.155, wood: 0.39),
+                    Note(start: 0.045, length: 0.12, pitch: 1319, gain: 0.067, wood: 0.1)]
         case .back:
-            return [Note(start: 0, length: 0.052, from: 1175, to: 880, gain: 0.17, click: 0.85),
-                    Note(start: 0.042, length: 0.089, from: 870, to: 554, gain: 0.26, strike: 0.27, click: 0.6, glide: 0.009)]
+            return [Note(start: 0, length: 0.07, pitch: 910, gain: 0.199, wood: 0.85),
+                    Note(start: 0.042, length: 0.11, pitch: 622, gain: 0.252, wood: 0.65)]
         case .toggleOn:
-            return [Note(start: 0, length: 0.033, from: 915, to: 659, gain: 0.22, strike: 0.43, click: 1.7),
-                    Note(start: 0.042, length: 0.066, from: 888, to: 1109, gain: 0.24, strike: 0.22, click: 0.75)]
+            return [Note(start: 0, length: 0.056, pitch: 720, gain: 0.236, wood: 1),
+                    Note(start: 0.042, length: 0.083, pitch: 988, gain: 0.215, wood: 0.71)]
         case .toggleOff:
-            return [Note(start: 0, length: 0.033, from: 1200, to: 988, gain: 0.18, strike: 0.38, click: 1.6),
-                    Note(start: 0.042, length: 0.060, from: 790, to: 587, gain: 0.27, strike: 0.30, click: 1.1)]
-        // Panels swell and settle. Main pages answer a short tap with a
-        // different gesture: a fan of cards, a greeting, gears or two buttons.
+            return [Note(start: 0, length: 0.052, pitch: 825, gain: 0.199, wood: 1),
+                    Note(start: 0.042, length: 0.084, pitch: 610, gain: 0.248, wood: 0.88)]
         case .open:
-            return [Note(start: 0, length: 0.102, from: 520, to: 784, gain: 0.23, click: 0.8, glide: 0.016),
-                    Note(start: 0.042, length: 0.129, from: 850, to: 988, gain: 0.19, glide: 0.010),
-                    Note(start: 0.050, length: 0.101, from: 1430, to: 1480, gain: 0.07, strike: 0.04)]
+            return [Note(start: 0, length: 0.11, pitch: 587, gain: 0.242, wood: 0.82),
+                    Note(start: 0.032, length: 0.136, pitch: 880, gain: 0.136, wood: 0.23),
+                    Note(start: 0.061, length: 0.129, pitch: 1175, gain: 0.084, wood: 0.1)]
         case .close:
-            return [Note(start: 0, length: 0.070, from: 988, to: 784, gain: 0.17, click: 0.6, glide: 0.011),
-                    Note(start: 0.042, length: 0.093, from: 680, to: 494, gain: 0.26, strike: 0.35, click: 0.9, glide: 0.009)]
+            return [Note(start: 0, length: 0.085, pitch: 825, gain: 0.193, wood: 0.69),
+                    Note(start: 0.034, length: 0.118, pitch: 554, gain: 0.274, wood: 0.95)]
         case .library:
-            return [Note(start: 0, length: 0.044, from: 994, to: 784, gain: 0.21, click: 1.4),
-                    Note(start: 0.027, length: 0.048, from: 1190, to: 988, gain: 0.18, click: 1.1),
-                    Note(start: 0.054, length: 0.055, from: 1400, to: 1175, gain: 0.17, click: 0.8),
-                    Note(start: 0.081, length: 0.122, from: 1480, to: 1319, gain: 0.15)]
+            return [Note(start: 0, length: 0.07, pitch: 666, gain: 0.229, wood: 1),
+                    Note(start: 0.026, length: 0.073, pitch: 882, gain: 0.199, wood: 0.85),
+                    Note(start: 0.052, length: 0.08, pitch: 989, gain: 0.165, wood: 0.62),
+                    Note(start: 0.078, length: 0.126, pitch: 1320, gain: 0.093, wood: 0.2)]
         case .profiles:
-            return [Note(start: 0, length: 0.079, from: 680, to: 880, gain: 0.23, click: 0.8, glide: 0.009),
-                    Note(start: 0.062, length: 0.127, from: 980, to: 1319, gain: 0.16, glide: 0.012),
-                    Note(start: 0.062, length: 0.150, from: 726, to: 784, gain: 0.14)]
+            return [Note(start: 0, length: 0.096, pitch: 784, gain: 0.232, wood: 0.72),
+                    Note(start: 0.058, length: 0.157, pitch: 1175, gain: 0.131, wood: 0.22),
+                    Note(start: 0.06, length: 0.152, pitch: 988, gain: 0.093, wood: 0.15)]
         case .settings:
-            return [Note(start: 0, length: 0.034, from: 1050, to: 740, gain: 0.22, strike: 0.45, click: 1.5),
-                    Note(start: 0.021, length: 0.035, from: 1230, to: 988, gain: 0.15, click: 1.5),
-                    Note(start: 0.063, length: 0.106, from: 1250, to: 1175, gain: 0.17, strike: 0.30, click: 0.9),
-                    Note(start: 0.063, length: 0.094, from: 755, to: 784, gain: 0.14)]
+            return [Note(start: 0, length: 0.055, pitch: 717, gain: 0.231, wood: 1),
+                    Note(start: 0.021, length: 0.058, pitch: 959, gain: 0.135, wood: 0.98),
+                    Note(start: 0.063, length: 0.12, pitch: 880, gain: 0.158, wood: 0.51),
+                    Note(start: 0.066, length: 0.122, pitch: 1319, gain: 0.065, wood: 0.12)]
         case .controllers:
-            return [Note(start: 0, length: 0.060, from: 880, to: 587, gain: 0.27, strike: 0.43, click: 1.7),
-                    Note(start: 0.063, length: 0.082, from: 1200, to: 880, gain: 0.24, strike: 0.37, click: 1.5),
-                    Note(start: 0.069, length: 0.064, from: 710, to: 659, gain: 0.11)]
+            return [Note(start: 0, length: 0.072, pitch: 610, gain: 0.277, wood: 1),
+                    Note(start: 0.059, length: 0.098, pitch: 840, gain: 0.232, wood: 0.92),
+                    Note(start: 0.063, length: 0.095, pitch: 1250, gain: 0.051, wood: 0.26)]
         case .bump:
-            return [Note(start: 0, length: 0.058, from: 530, to: 330, gain: 0.30, strike: 0.55, click: 1.1),
-                    Note(start: 0.009, length: 0.036, from: 685, to: 494, gain: 0.10)]
+            return [Note(start: 0, length: 0.08, pitch: 424, gain: 0.316, wood: 1)]
         case .error:
-            return [Note(start: 0, length: 0.085, from: 622, to: 554, gain: 0.25, strike: 0.55, click: 0.8),
-                    Note(start: 0.084, length: 0.125, from: 520, to: 392, gain: 0.27, strike: 0.55, click: 0.7, glide: 0.015)]
+            return [Note(start: 0, length: 0.105, pitch: 587, gain: 0.278, wood: 0.79),
+                    Note(start: 0.089, length: 0.149, pitch: 440, gain: 0.297, wood: 0.73)]
         case .notify:
-            return [Note(start: 0, length: 0.126, from: 963, to: 988, gain: 0.18, strike: 0.28, click: 0.3),
-                    Note(start: 0.084, length: 0.235, from: 1294, to: 1319, gain: 0.15, strike: 0.10),
-                    Note(start: 0.084, length: 0.212, from: 784, to: 784, gain: 0.12)]
+            return [Note(start: 0, length: 0.156, pitch: 880, gain: 0.146, wood: 0.38),
+                    Note(start: 0.087, length: 0.25, pitch: 1175, gain: 0.125, wood: 0.1),
+                    Note(start: 0.091, length: 0.208, pitch: 1480, gain: 0.071, wood: 0.1)]
         case .launch:
-            return [Note(start: 0, length: 0.084, from: 875, to: 587, gain: 0.27, strike: 0.35, click: 1.2),
-                    Note(start: 0.042, length: 0.098, from: 730, to: 784, gain: 0.22),
-                    Note(start: 0.084, length: 0.116, from: 935, to: 988, gain: 0.19),
-                    Note(start: 0.168, length: 0.279, from: 1125, to: 1175, gain: 0.18, strike: 0.09),
-                    Note(start: 0.168, length: 0.251, from: 580, to: 587, gain: 0.15),
-                    Note(start: 0.182, length: 0.210, from: 1470, to: 1480, gain: 0.07)]
+            return [Note(start: 0, length: 0.11, pitch: 587, gain: 0.277, wood: 0.9),
+                    Note(start: 0.054, length: 0.125, pitch: 784, gain: 0.16, wood: 0.55),
+                    Note(start: 0.111, length: 0.149, pitch: 988, gain: 0.135, wood: 0.32),
+                    Note(start: 0.186, length: 0.293, pitch: 1175, gain: 0.125, wood: 0.12),
+                    Note(start: 0.19, length: 0.257, pitch: 784, gain: 0.106, wood: 0.19),
+                    Note(start: 0.212, length: 0.218, pitch: 1480, gain: 0.057, wood: 0.1)]
         }
     }
 
     private static func render(_ notes: [Note]) -> [Int16] {
         let total = (notes.map { $0.start + $0.length }.max() ?? 0) + 0.01
         var mix = [Double](repeating: 0, count: Int(total * rate))
+        let soften = exp(-1.0 / (rate * 0.016))
         for note in notes {
             let first = Int(note.start * rate)
             let count = Int(note.length * rate)
-            let contact = note.click > 0
-            let attack = (contact ? 0.0007 : 0.002) * rate
-            let gain = note.gain * (contact ? 0.90 : 1.0)
-            let strike = note.strike * (contact ? 0.83 : 1.0)
-            let release = 0.006 * rate
-            let tau = Double(count) / 4.5
-            let decay = exp(-1.0 / tau)
-            let settle = exp(-1.0 / (rate * note.glide * (contact ? 0.75 : 1.0)))
-            let damping = exp(-1.0 / (rate * 0.008))
-            var body = 1.0, bend = 1.0, ring = 1.0, phase = 0.0
+            let wood = note.wood
+            let attack = (0.006 - 0.0025 * wood) * rate
+            let release = 0.008 * rate
+            let decay = exp(-(4.2 + 1.3 * wood) / Double(count))
+            let step = 2 * Double.pi * note.pitch / rate
             var seed = UInt32(first + count)
-            var fast = 0.0, slow = 0.0
+            var body = 1.0, ring = 1.0, phase = 0.0
+            var fast = 0.0, slow = 0.0, felt = 0.0
             for i in 0..<count where first + i < mix.count {
-                let freq = note.to + (note.from - note.to) * bend
-                phase += 2 * .pi * freq / rate
-                var envelope = body
-                if Double(i) < attack { envelope *= Double(i) / attack }
-                let remaining = Double(count - i)
-                if remaining < release { envelope *= remaining / release }
-                // Short, slightly inharmonic resonances over a clean, pitched tail.
-                let tone = sin(phase) + 0.10 * sin(phase * 2)
-                let tap = sin(phase * 2.41) + 0.45 * sin(phase * 3.86)
-                var sample = tone + strike * ring * tap
-                if contact && ring > 0.05 {
-                    // Difference of two low-pass filters gives a small plastic click.
-                    // Fixed seed so a regenerated cache sounds identical.
-                    seed = seed &* 1_664_525 &+ 1_013_904_223
-                    let noise = Double(seed) / Double(UInt32.max) * 2 - 1
-                    fast += 0.52 * (noise - fast)
-                    slow += 0.12 * (noise - slow)
-                    sample += 1.55 * note.click * ring * ring * (fast - slow)
-                }
-                mix[first + i] += sample * envelope * gain
-                bend *= settle
-                ring *= damping
+                // Only a hint of movement at the strike, then a stable pitch.
+                phase += step * (1 + 0.025 * ring * wood)
+                let envelope = body * min(1, Double(i) / attack) * min(1, Double(count - i) / release)
+
+                // Filter the contact noise twice to round off the sharp initial click.
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                let noise = Double(seed) / Double(UInt32.max) * 2 - 1
+                fast += 0.155 * (noise - fast)
+                slow += 0.037 * (noise - slow)
+                felt += 0.31 * (fast - slow - felt)
+
+                // Damped resonances give the taps a body that fades before the musical tail.
+                let tap = 0.39 * sin(phase * 0.67) + 0.18 * sin(phase * 1.65) + 0.07 * sin(phase * 2.33)
+                let tone = sin(phase) + 0.08 * sin(phase * 2.008) * ring
+                let sample = (1 - wood * 0.57) * tone + wood * (tap + 4.4 * felt) * ring
+                mix[first + i] += sample * envelope * note.gain
                 body *= decay
+                ring *= soften
             }
         }
         // A few quiet early reflections give the click some depth. Always read
         // from the dry mix so these taps cannot feed back into one another.
         let dry = mix
-        let reflections: [(Double, Double)] = [(0.013, 0.13), (0.021, 0.09), (0.034, 0.065), (0.049, 0.045)]
+        let reflections: [(Double, Double)] = [(0.017, 0.075), (0.029, 0.048), (0.046, 0.031)]
         let tail = reflections.map { Int($0.0 * rate) }.max() ?? 0
         mix.append(contentsOf: repeatElement(0.0, count: tail))
         for (time, level) in reflections {

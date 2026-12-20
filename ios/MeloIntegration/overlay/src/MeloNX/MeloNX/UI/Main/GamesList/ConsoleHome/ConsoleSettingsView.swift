@@ -125,21 +125,6 @@ fileprivate extension CardType {
     }
 }
 
-/// The marks follow the menus as the player adjusts the slider by touch or controller.
-private struct ConsoleScreenGuide: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        for x in [rect.minX, rect.maxX] {
-            for y in [rect.minY, rect.maxY] {
-                path.move(to: CGPoint(x: x + (x == rect.minX ? 18 : -18), y: y))
-                path.addLine(to: CGPoint(x: x, y: y))
-                path.addLine(to: CGPoint(x: x, y: y + (y == rect.minY ? 18 : -18)))
-            }
-        }
-        return path
-    }
-}
-
 // MARK: - Page
 
 struct ConsoleSettingsView: View {
@@ -156,7 +141,6 @@ struct ConsoleSettingsView: View {
     /// Empty until chosen here; then it overrides the theme's light or dark choice (see prepare.py).
     @AppStorage("consoleAppearance") private var appearance = ""
     @AppStorage(ConsoleScreenSpace.key) private var screenPercent = ConsoleScreenSpace.full
-    @State private var showingScreenGuide = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -267,23 +251,6 @@ struct ConsoleSettingsView: View {
         return ConsolePageChrome(title: pageTitle, symbol: pageSymbol, trailing: pageTrailing,
                                  hints: hints, palette: palette, compact: true, send: { event in handle(event) }) {
             pageContent(rows: rows, focus: focusIndex)
-        }
-        .onChange(of: screenPercent) { _, _ in
-            showingScreenGuide = isGlobal && activeCategory == .interface
-        }
-        .overlay {
-            if showingScreenGuide {
-                ConsoleScreenGuide()
-                    .stroke(palette.title, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    .padding(5)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .task(id: screenPercent) {
-                        do { try await Task.sleep(nanoseconds: 1_500_000_000) }
-                        catch { return }
-                        showingScreenGuide = false
-                    }
-            }
         }
         .consolePanel($panel, palette: palette, cursorSpring: cursorAnimation, reduceMotion: reduceMotion)
         .sensoryFeedback(.selection, trigger: signature)

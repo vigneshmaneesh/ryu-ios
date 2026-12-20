@@ -65,8 +65,6 @@ struct ConsoleHomeView<GameMenu: View>: View {
     @State private var jitRequestedHere = false
     /// Whether LocalDevVPN's tunnel is up; the VPN dock button is drawn filled while it is.
     @State private var vpnUp = false
-    /// The VPN button ran the shortcut and the tunnel has not come up yet.
-    @State private var vpnRequestedHere = false
     /// The Shortcuts app could not be opened (it was removed); the VPN panel says so.
     @State private var shortcutsMissing = false
     @AppStorage(LocalDevVPNLink.setUpDefaultsKey) private var vpnShortcutSetUp = false
@@ -199,7 +197,8 @@ struct ConsoleHomeView<GameMenu: View>: View {
                              visible: launchingKey == nil && activeSheet == nil && controllerEditor == nil
                                  && !showingStartup)
         }
-        .modifier(ConsoleScreenSpace(background: launchingKey == nil ? palette.background : .black))
+        .modifier(ConsoleScreenSpace(background: launchingKey == nil ? palette.background : .black,
+                                     guideColor: page == .settings ? palette.title : nil))
         .consoleSystemNotifications(active: launchingKey == nil && !showingStartup,
                                     jitReady: jitReady, vpnUp: vpnUp)
         .fontDesign(.rounded)
@@ -240,19 +239,12 @@ struct ConsoleHomeView<GameMenu: View>: View {
     /// Follows the tunnel both ways (it can be switched off in LocalDevVPN or Settings at any time).
     private func watchVPN() async {
         guard isActive else { return }
-        var checks = 0
+        // The interface probe can miss a working tunnel. Keep status updates
+        // passive so a negative probe never interrupts navigation.
         while !Task.isCancelled {
             let up = LocalDevVPNLink.isConnected()
             if up != vpnUp {
                 withAnimation(.easeInOut(duration: 0.25)) { vpnUp = up }
-            }
-            if up { vpnRequestedHere = false }
-            // As with JIT: 5 foreground seconds after the shortcut ran without a tunnel, explain why.
-            let foreground = UIApplication.shared.applicationState == .active
-            checks = vpnRequestedHere && foreground ? checks + 1 : 0
-            if vpnRequestedHere && checks >= 5 {
-                vpnRequestedHere = false
-                if isActive { openPanel(.vpn, sound: .error) }
             }
             try? await Task.sleep(for: .seconds(1))
         }
@@ -268,13 +260,11 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
     private func runVPNShortcut() {
         ConsoleSounds.play(.select)
-        vpnRequestedHere = true
         LocalDevVPNLink.runShortcut { opened in
             shortcutsMissing = !opened
             if opened {
                 vpnShortcutSetUp = true
             } else {
-                vpnRequestedHere = false
                 openPanel(.vpn, sound: .error)
             }
         }
@@ -770,7 +760,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         case .confirmClearShaders(let game): "Clear \(game.titleName)'s shader cache?"
         case .system: ryujinxController.firmwareInstallState.isInstalling ? "Installing Firmware\u{2026}" : "System"
         case .jit: jitReady ? "JIT Is Active" : (jitProvider == .disabled ? "No JIT Enabler" : "JIT Not Enabled")
-        case .vpn: vpnUp ? "LocalDevVPN Is Connected" : (shortcutsMissing ? "Shortcuts Not Found" : (vpnShortcutSetUp ? "LocalDevVPN Not Connected" : "Set Up the VPN Button"))
+        case .vpn: vpnUp ? "LocalDevVPN Is Connected" : (shortcutsMissing ? "Shortcuts Not Found" : "Set Up the VPN Button")
         }
     }
 
@@ -796,9 +786,6 @@ struct ConsoleHomeView<GameMenu: View>: View {
             let name = LocalDevVPNLink.shortcutName
             if vpnUp { return "The tunnel is up, so the JIT enabler can reach this device. Turn it off in LocalDevVPN when you are done." }
             if shortcutsMissing { return "The button uses Apple's Shortcuts app, which is not installed. Reinstall Shortcuts from the App Store, then try again." }
-            if vpnShortcutSetUp {
-                return "The tunnel did not come up. Check that LocalDevVPN is installed and that the shortcut named \u{201C}\(name)\u{201D} uses its Start LocalDevVPN action, then try again."
-            }
             return "iOS only lets apps reach LocalDevVPN through Shortcuts. Once: in the Shortcuts app, make a shortcut named \u{201C}\(name)\u{201D} with LocalDevVPN's Start LocalDevVPN action, then come back and choose Run Shortcut. The VPN then starts without leaving this app."
         }
     }
