@@ -111,6 +111,7 @@ struct ConsoleJITView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
+        .modifier(ConsoleScreenSpace(background: palette.background))
         .fontDesign(.rounded)
     }
 

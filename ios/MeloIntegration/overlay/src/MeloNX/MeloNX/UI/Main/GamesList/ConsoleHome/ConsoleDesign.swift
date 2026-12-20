@@ -15,6 +15,33 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Console screen space
+
+/// Apply once around the console stack and once on the separate pre-launch JIT page.
+/// A transform preserves each page's layout, scroll position and touch coordinates.
+struct ConsoleScreenSpace: ViewModifier {
+    static let key = "consoleSafeScreenPercent"
+    static let minimum = 90
+    static let full = 100
+
+    static func bounded(_ percent: Int) -> Int {
+        min(full, max(minimum, percent))
+    }
+
+    let background: Color
+    @AppStorage(ConsoleScreenSpace.key) private var percent = ConsoleScreenSpace.full
+
+    func body(content: Content) -> some View {
+        let scale = CGFloat(Self.bounded(percent)) / CGFloat(Self.full)
+        content
+            // Keep scrolling tiles inside the new margins. At full size allow the
+            // original edge bleed, without replacing the view during a drag.
+            .clipShape(Rectangle().scale(scale < 1 ? 1 : 3))
+            .scaleEffect(scale)
+            .background(background.ignoresSafeArea())
+    }
+}
+
 // MARK: - Motion
 
 enum ConsoleMotion {

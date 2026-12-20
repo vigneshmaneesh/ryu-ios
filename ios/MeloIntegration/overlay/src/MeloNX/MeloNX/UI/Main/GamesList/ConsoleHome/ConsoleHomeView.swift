@@ -191,6 +191,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
                              visible: launchingKey == nil && activeSheet == nil && controllerEditor == nil
                                  && !showingStartup)
         }
+        .modifier(ConsoleScreenSpace(background: launchingKey == nil ? palette.background : .black))
         .consoleSystemNotifications(active: launchingKey == nil && !showingStartup,
                                     jitReady: jitReady, vpnUp: vpnUp)
         .fontDesign(.rounded)
