@@ -836,6 +836,7 @@ def prepare(offline=False):
     apply_upscale_presets(swift)
     apply_mip_chain_downscale_guard()
     apply_dyadic_render_scale()
+    apply_small_target_scale_policy()
     apply_moltenvk_texture_view_bounds()
     apply_metal_fx_recovery(swift)
     apply_fsr_presentation_orientation()
@@ -1275,6 +1276,40 @@ def apply_mip_chain_downscale_guard():
             }
 
             bool unscaled''')
+
+
+def apply_small_target_scale_policy():
+    # Small render targets often hold lookup data (colour-grading LUTs, exposure or haze buffers)
+    # rather than a picture, and resampling them changes the data. Tomodachi Life's colours went
+    # washed out at the upscaler presets and posterised above 1x (Ryubing/Issues#305). Like
+    # yuzu/Eden (image_info.cpp: DownscaleHeightThreshold 512, RescaleHeightThreshold 288), only
+    # downscale targets whose short side is over 512, and only upscale colour targets over 288.
+    # Native uses the downscale rule too, so a live switch from Native to a preset keeps it.
+    edit('src/Ryujinx.Graphics.Gpu/Image/TextureCache.cs',
+         '''                // Some games do this to generate a tone mapping LUT without rendering into 3D texture slices.
+
+                return false;
+            }
+
+            return true;
+        }''', '''                // Some games do this to generate a tone mapping LUT without rendering into 3D texture slices.
+
+                return false;
+            }
+
+            int shortSide = Math.Min(info.Width, info.Height);
+
+            if (GraphicsConfig.ResScale <= 1f
+                ? shortSide <= 512
+                : !info.FormatInfo.Format.IsDepthOrStencil && shortSide <= 288)
+            {
+                // Small targets often hold lookup data rather than a picture, and resampling changes
+                // the data. Like yuzu/Eden, downscale only above 512 and upscale colour only above 288.
+                return false;
+            }
+
+            return true;
+        }''')
 
 
 def apply_moltenvk_texture_view_bounds():

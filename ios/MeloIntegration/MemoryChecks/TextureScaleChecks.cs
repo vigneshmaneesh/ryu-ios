@@ -50,7 +50,25 @@ static class TextureScaleChecks
                 }
             }
 
+            // Small data targets (LUTs, exposure or haze buffers) stay native at and below 1x, and
+            // small colour targets stay native above 1x, as in yuzu/Eden.
+            foreach (float scale in new[] { 0.75f, 1f })
+            {
+                GraphicsConfig.ResScale = scale;
+                if (classify.Invoke(null, [Info(640, 360, 1), true])!.ToString() != "Undesired" ||
+                    classify.Invoke(null, [Info(256, 128, 1), true])!.ToString() != "Undesired")
+                {
+                    throw new Exception($"Small targets can downscale at {scale}.");
+                }
+            }
+
             GraphicsConfig.ResScale = 2f;
+            if (classify.Invoke(null, [Info(256, 128, 1), true])!.ToString() != "Undesired" ||
+                classify.Invoke(null, [Info(640, 360, 1), true])!.ToString() != "Scaled")
+            {
+                throw new Exception("The above-native small target policy changed.");
+            }
+
             var originalMipMode = classify.Invoke(null, [mipInfo, true])!;
             if (originalMipMode.ToString() != "Undesired")
             {
@@ -84,7 +102,7 @@ static class TextureScaleChecks
             GraphicsConfig.ResScale = previousScale;
         }
 
-        Console.WriteLine("PASS mipmapped storage stays native at sub-native scales and single-level framebuffers can still downscale.");
+        Console.WriteLine("PASS mipmapped storage and small data targets stay native at sub-native scales and single-level framebuffers can still downscale.");
 
         CheckVulkanMipRange();
         CheckAutomaticMetalFxSize();
