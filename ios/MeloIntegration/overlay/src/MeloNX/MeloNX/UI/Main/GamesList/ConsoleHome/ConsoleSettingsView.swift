@@ -141,6 +141,8 @@ struct ConsoleSettingsView: View {
     /// Empty until chosen here; then it overrides the theme's light or dark choice (see prepare.py).
     @AppStorage("consoleAppearance") private var appearance = ""
     @AppStorage(ConsoleScreenSpace.key) private var screenPercent = ConsoleScreenSpace.full
+    @AppStorage("consoleHomeSounds") private var menuSounds = true
+    @AppStorage(ConsoleSounds.volumeKey) private var menuVolume = ConsoleSounds.defaultVolume
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -259,7 +261,10 @@ struct ConsoleSettingsView: View {
         .onChange(of: signature) { _, _ in
             ConsoleSounds.tick(zone == .rail ? .tab : .move, enabled: ConsoleSounds.isEnabled)
         }
-        .onChange(of: adjustCounter) { _, _ in ConsoleSounds.tick(.adjust, enabled: ConsoleSounds.isEnabled) }
+        // One preview for a controller step, a touch drag or a VoiceOver adjustment.
+        .onChange(of: [adjustCounter, menuVolume]) { _, _ in
+            ConsoleSounds.tick(.adjust, enabled: menuSounds)
+        }
         .onChange(of: rowIds) { previous, updated in
             // A controller connection or a conditional row can move the selected setting.
             let saved = previous.indices.contains(focus) ? previous[focus] : nil
@@ -1031,9 +1036,18 @@ struct ConsoleSettingsView: View {
                             isOn: native.consoleHome(true).projectedValue,
                             detail: "Shows your games as a console-style home screen: a row of game tiles with a button dock below. Turn off for the classic Library and Settings tabs."))
         rows.append(.toggle("interface.homesounds", "Menu Sounds", symbol: "speaker.wave.2.fill",
-                            isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true },
-                                          set: { UserDefaults.standard.set($0, forKey: "consoleHomeSounds") }),
-                            detail: "Plays short sounds in the console menus when the cursor moves, a choice is made, a panel opens or closes and a game starts. Follows the silent switch."))
+                            isOn: $menuSounds,
+                            detail: "Plays menu sounds and follows the silent switch."))
+        let volume = Binding<Float>(
+            get: { Float(ConsoleSounds.boundedVolume(menuVolume)) },
+            set: { menuVolume = ConsoleSounds.boundedVolume(Int($0.rounded())) }
+        )
+        let step = Float(ConsoleSounds.volumeStep)
+        rows.append(.slider("interface.menuVolume", "Menu Volume", symbol: "speaker.wave.3.fill",
+                            value: volume, in: 0...100, step: step, padStep: step,
+                            format: { "\(Int($0))%" },
+                            detail: "Adjusts menu sounds and notifications. Game audio stays the same.",
+                            enabled: menuSounds))
         rows.append(.toggle("interface.startuppicker", "Choose User at Start-up", symbol: "person.2.fill",
                             isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleStartupUserPicker") as? Bool ?? true },
                                           set: { UserDefaults.standard.set($0, forKey: "consoleStartupUserPicker") }),

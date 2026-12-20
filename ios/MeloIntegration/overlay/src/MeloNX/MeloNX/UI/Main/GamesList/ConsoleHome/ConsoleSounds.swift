@@ -2,8 +2,8 @@
 //  ConsoleSounds.swift
 //  MeloNX
 //
-//  Original menu cues built from soft wooden taps and light chords, written
-//  once to Caches as a tiny WAV and played through System Sound Services. That
+//  Original menu pings, cached as small WAVs at the selected volume
+//  and played through System Sound Services. That
 //  path never touches the app's AVAudioSession (the emulator's), mixes with
 //  other audio, and follows the ring/silent switch like the old keyboard tick.
 //
@@ -45,6 +45,16 @@ enum ConsoleSound: String, CaseIterable {
 }
 
 enum ConsoleSounds {
+    static let volumeKey = "consoleMenuVolume"
+    /// Match the previous launch ping at 80%, with some room to turn it up.
+    static let defaultVolume = 80
+    static let volumeStep = 5
+
+    static func boundedVolume(_ value: Int) -> Int {
+        let clamped = min(100, max(0, value))
+        return ((clamped + volumeStep / 2) / volumeStep) * volumeStep
+    }
+
     /// Settings > Interface > Menu Sounds (on by default).
     static var isEnabled: Bool {
         UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true
@@ -56,9 +66,11 @@ enum ConsoleSounds {
         play(sound, force: true)
     }
 
-    /// Plays a sound if menu sounds are on. Quick to call repeatedly: the WAVs are made once.
+    /// Volume is applied to menu samples only, leaving the game's audio session alone.
     static func play(_ sound: ConsoleSound, force: Bool = false) {
         guard force || isEnabled else { return }
+        let volume = boundedVolume(UserDefaults.standard.object(forKey: volumeKey) as? Int ?? defaultVolume)
+        guard volume > 0 else { return }
         // One press, one sound. An action often also moves the cursor (a panel opens with its first row
         // focused), and that move's tick arrives a frame later; drop it. Two action sounds that close
         // together (select, then the panel it opens) also keep only the first. Cursor ticks never hide
@@ -69,31 +81,33 @@ enum ConsoleSounds {
         if !isCursor, now - lastAction < 0.05 { return }
         lastPlay = now
         if !isCursor { lastAction = now }
-        if let id = soundID(sound) {
+        if let id = soundID(sound, volume: volume) {
             AudioServicesPlaySystemSound(id)
-        } else if isCursor {
-            AudioServicesPlaySystemSound(1104)
         }
     }
 
     private static var lastPlay: CFAbsoluteTime = 0
     private static var lastAction: CFAbsoluteTime = 0
-    private static var ids: [ConsoleSound: SystemSoundID] = [:]
-    private static var failed: Set<ConsoleSound> = []
+    private static var ids: [ConsoleSound: (volume: Int, id: SystemSoundID)] = [:]
+    private static var failed: [ConsoleSound: Int] = [:]
 
-    private static func soundID(_ sound: ConsoleSound) -> SystemSoundID? {
-        if let id = ids[sound] { return id }
-        guard !failed.contains(sound) else { return nil }
-        guard let url = ConsoleSoundSynth.file(for: sound) else {
-            failed.insert(sound)
+    private static func soundID(_ sound: ConsoleSound, volume: Int) -> SystemSoundID? {
+        if let cached = ids[sound], cached.volume == volume { return cached.id }
+        guard failed[sound] != volume else { return nil }
+        guard let url = ConsoleSoundSynth.file(for: sound, volume: volume) else {
+            failed[sound] = volume
             return nil
         }
         var id: SystemSoundID = 0
         guard AudioServicesCreateSystemSoundID(url as CFURL, &id) == kAudioServicesNoError else {
-            failed.insert(sound)
+            failed[sound] = volume
             return nil
         }
-        ids[sound] = id
+        failed[sound] = nil
+        // Keep at most one live sound ID per cue, even after a long slider drag.
+        if let old = ids.updateValue((volume, id), forKey: sound) {
+            AudioServicesDisposeSystemSoundID(old.id)
+        }
         return id
     }
 }
@@ -102,7 +116,7 @@ enum ConsoleSounds {
 private enum ConsoleSoundSynth {
     private static let rate = 44_100.0
     /// Bump when the recipes change, so old cached files are not reused.
-    private static let version = 4
+    private static let version = 5
 
     struct Note {
         let start: Double            // seconds from the beginning
@@ -112,99 +126,105 @@ private enum ConsoleSoundSynth {
         let wood: Double             // 0 = clear note, 1 = muted wooden tap
     }
 
-    static func file(for sound: ConsoleSound) -> URL? {
+    static func file(for sound: ConsoleSound, volume: Int) -> URL? {
         let fm = FileManager.default
         guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         let folder = caches.appendingPathComponent("ConsoleSounds-v\(version)", isDirectory: true)
-        let url = folder.appendingPathComponent("\(sound.rawValue).wav")
+        let url = folder.appendingPathComponent("\(sound.rawValue)-\(volume).wav")
         if fm.fileExists(atPath: url.path) { return url }
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            try wav(render(recipe(sound))).write(to: url, options: .atomic)
+            let notes = recipe(sound).flatMap { $0.notes }
+            try wav(render(notes, volume: volume)).write(to: url, options: .atomic)
             return url
         } catch {
             return nil
         }
     }
 
-    private static func recipe(_ sound: ConsoleSound) -> [Note] {
-        // Quiet taps for scrolling. Paired actions answer on the same 42 ms beat.
-        // Reserve longer, overlapping notes for pages, notifications and launch.
-        switch sound {
-        case .move:
-            return [Note(start: 0, length: 0.065, pitch: 988, gain: 0.197, wood: 1)]
-        case .tab:
-            return [Note(start: 0, length: 0.069, pitch: 746, gain: 0.203, wood: 0.9),
-                    Note(start: 0.016, length: 0.077, pitch: 1120, gain: 0.052, wood: 0.47)]
-        case .adjust:
-            return [Note(start: 0, length: 0.048, pitch: 1100, gain: 0.142, wood: 0.97)]
-        case .tile:
-            return [Note(start: 0, length: 0.084, pitch: 900, gain: 0.229, wood: 1),
-                    Note(start: 0.011, length: 0.076, pitch: 1175, gain: 0.052, wood: 0.42)]
-        case .dock:
-            return [Note(start: 0, length: 0.072, pitch: 784, gain: 0.204, wood: 0.98),
-                    Note(start: 0.006, length: 0.052, pitch: 1180, gain: 0.048, wood: 0.68)]
-        case .avatar:
-            return [Note(start: 0, length: 0.078, pitch: 988, gain: 0.187, wood: 0.74),
-                    Note(start: 0.018, length: 0.084, pitch: 1175, gain: 0.074, wood: 0.2)]
-        case .select:
-            return [Note(start: 0, length: 0.075, pitch: 784, gain: 0.255, wood: 0.92),
-                    Note(start: 0.042, length: 0.129, pitch: 1047, gain: 0.155, wood: 0.39),
-                    Note(start: 0.045, length: 0.12, pitch: 1319, gain: 0.067, wood: 0.1)]
-        case .back:
-            return [Note(start: 0, length: 0.07, pitch: 910, gain: 0.199, wood: 0.85),
-                    Note(start: 0.042, length: 0.11, pitch: 622, gain: 0.252, wood: 0.65)]
-        case .toggleOn:
-            return [Note(start: 0, length: 0.056, pitch: 720, gain: 0.236, wood: 1),
-                    Note(start: 0.042, length: 0.083, pitch: 988, gain: 0.215, wood: 0.71)]
-        case .toggleOff:
-            return [Note(start: 0, length: 0.052, pitch: 825, gain: 0.199, wood: 1),
-                    Note(start: 0.042, length: 0.084, pitch: 610, gain: 0.248, wood: 0.88)]
-        case .open:
-            return [Note(start: 0, length: 0.11, pitch: 587, gain: 0.242, wood: 0.82),
-                    Note(start: 0.032, length: 0.136, pitch: 880, gain: 0.136, wood: 0.23),
-                    Note(start: 0.061, length: 0.129, pitch: 1175, gain: 0.084, wood: 0.1)]
-        case .close:
-            return [Note(start: 0, length: 0.085, pitch: 825, gain: 0.193, wood: 0.69),
-                    Note(start: 0.034, length: 0.118, pitch: 554, gain: 0.274, wood: 0.95)]
-        case .library:
-            return [Note(start: 0, length: 0.07, pitch: 666, gain: 0.229, wood: 1),
-                    Note(start: 0.026, length: 0.073, pitch: 882, gain: 0.199, wood: 0.85),
-                    Note(start: 0.052, length: 0.08, pitch: 989, gain: 0.165, wood: 0.62),
-                    Note(start: 0.078, length: 0.126, pitch: 1320, gain: 0.093, wood: 0.2)]
-        case .profiles:
-            return [Note(start: 0, length: 0.096, pitch: 784, gain: 0.232, wood: 0.72),
-                    Note(start: 0.058, length: 0.157, pitch: 1175, gain: 0.131, wood: 0.22),
-                    Note(start: 0.06, length: 0.152, pitch: 988, gain: 0.093, wood: 0.15)]
-        case .settings:
-            return [Note(start: 0, length: 0.055, pitch: 717, gain: 0.231, wood: 1),
-                    Note(start: 0.021, length: 0.058, pitch: 959, gain: 0.135, wood: 0.98),
-                    Note(start: 0.063, length: 0.12, pitch: 880, gain: 0.158, wood: 0.51),
-                    Note(start: 0.066, length: 0.122, pitch: 1319, gain: 0.065, wood: 0.12)]
-        case .controllers:
-            return [Note(start: 0, length: 0.072, pitch: 610, gain: 0.277, wood: 1),
-                    Note(start: 0.059, length: 0.098, pitch: 840, gain: 0.232, wood: 0.92),
-                    Note(start: 0.063, length: 0.095, pitch: 1250, gain: 0.051, wood: 0.26)]
-        case .bump:
-            return [Note(start: 0, length: 0.08, pitch: 424, gain: 0.316, wood: 1)]
-        case .error:
-            return [Note(start: 0, length: 0.105, pitch: 587, gain: 0.278, wood: 0.79),
-                    Note(start: 0.089, length: 0.149, pitch: 440, gain: 0.297, wood: 0.73)]
-        case .notify:
-            return [Note(start: 0, length: 0.156, pitch: 880, gain: 0.146, wood: 0.38),
-                    Note(start: 0.087, length: 0.25, pitch: 1175, gain: 0.125, wood: 0.1),
-                    Note(start: 0.091, length: 0.208, pitch: 1480, gain: 0.071, wood: 0.1)]
-        case .launch:
-            return [Note(start: 0, length: 0.11, pitch: 587, gain: 0.277, wood: 0.9),
-                    Note(start: 0.054, length: 0.125, pitch: 784, gain: 0.16, wood: 0.55),
-                    Note(start: 0.111, length: 0.149, pitch: 988, gain: 0.135, wood: 0.32),
-                    Note(start: 0.186, length: 0.293, pitch: 1175, gain: 0.125, wood: 0.12),
-                    Note(start: 0.19, length: 0.257, pitch: 784, gain: 0.106, wood: 0.19),
-                    Note(start: 0.212, length: 0.218, pitch: 1480, gain: 0.057, wood: 0.1)]
+    /// Keep the three voices of the launch ending together as one instrument.
+    /// Shorter pings bring the two supporting notes in earlier, too.
+    private struct Ping {
+        let start: Double
+        let pitch: Double
+        let length: Double
+        let gain: Double
+
+        var notes: [Note] {
+            let tune = pitch / 1175
+            let duration = length / 0.293
+            return [
+                Note(start: start, length: length, pitch: pitch, gain: 0.125 * gain, wood: 0.12),
+                Note(start: start + 0.004 * duration, length: 0.257 * duration,
+                     pitch: 784 * tune, gain: 0.106 * gain, wood: 0.19),
+                Note(start: start + 0.026 * duration, length: 0.218 * duration,
+                     pitch: 1480 * tune, gain: 0.057 * gain, wood: 0.1)
+            ]
         }
     }
 
-    private static func render(_ notes: [Note]) -> [Int16] {
+    private static func recipe(_ sound: ConsoleSound) -> [Ping] {
+        // Cursor pings finish within the 160 ms repeat interval, including reflections.
+        switch sound {
+        case .move:
+            return [Ping(start: 0, pitch: 1175, length: 0.092, gain: 0.54)]
+        case .tab:
+            return [Ping(start: 0, pitch: 1109, length: 0.101, gain: 0.63)]
+        case .adjust:
+            return [Ping(start: 0, pitch: 1175, length: 0.097, gain: 0.62)]
+        case .tile:
+            return [Ping(start: 0, pitch: 1175, length: 0.103, gain: 0.67)]
+        case .dock:
+            return [Ping(start: 0, pitch: 1047, length: 0.099, gain: 0.6)]
+        case .avatar:
+            return [Ping(start: 0, pitch: 1319, length: 0.103, gain: 0.63)]
+        case .select:
+            return [Ping(start: 0, pitch: 988, length: 0.102, gain: 0.59),
+                    Ping(start: 0.055, pitch: 1175, length: 0.175, gain: 0.88)]
+        case .back:
+            return [Ping(start: 0, pitch: 1175, length: 0.1, gain: 0.58),
+                    Ping(start: 0.055, pitch: 988, length: 0.155, gain: 0.77)]
+        case .toggleOn:
+            return [Ping(start: 0, pitch: 1047, length: 0.08, gain: 0.46),
+                    Ping(start: 0.055, pitch: 1319, length: 0.119, gain: 0.68)]
+        case .toggleOff:
+            return [Ping(start: 0, pitch: 1175, length: 0.08, gain: 0.49),
+                    Ping(start: 0.055, pitch: 880, length: 0.124, gain: 0.71)]
+        case .open:
+            return [Ping(start: 0, pitch: 880, length: 0.121, gain: 0.57),
+                    Ping(start: 0.073, pitch: 1175, length: 0.215, gain: 0.83)]
+        case .close:
+            return [Ping(start: 0, pitch: 1175, length: 0.114, gain: 0.52),
+                    Ping(start: 0.073, pitch: 880, length: 0.165, gain: 0.74)]
+        case .library:
+            return [Ping(start: 0, pitch: 880, length: 0.105, gain: 0.46),
+                    Ping(start: 0.052, pitch: 988, length: 0.111, gain: 0.54),
+                    Ping(start: 0.104, pitch: 1175, length: 0.2, gain: 0.84)]
+        case .profiles:
+            return [Ping(start: 0, pitch: 988, length: 0.139, gain: 0.62),
+                    Ping(start: 0.08, pitch: 1319, length: 0.205, gain: 0.81)]
+        case .settings:
+            return [Ping(start: 0, pitch: 1047, length: 0.123, gain: 0.59),
+                    Ping(start: 0.07, pitch: 1175, length: 0.181, gain: 0.82)]
+        case .controllers:
+            return [Ping(start: 0, pitch: 880, length: 0.112, gain: 0.6),
+                    Ping(start: 0.064, pitch: 1047, length: 0.176, gain: 0.79)]
+        case .bump:
+            return [Ping(start: 0, pitch: 880, length: 0.096, gain: 0.56)]
+        case .error:
+            return [Ping(start: 0, pitch: 988, length: 0.142, gain: 0.69),
+                    Ping(start: 0.118, pitch: 784, length: 0.192, gain: 0.76)]
+        case .notify:
+            return [Ping(start: 0, pitch: 1175, length: 0.293, gain: 1)]
+        case .launch:
+            return [Ping(start: 0, pitch: 784, length: 0.102, gain: 0.5),
+                    Ping(start: 0.054, pitch: 988, length: 0.115, gain: 0.58),
+                    Ping(start: 0.111, pitch: 1047, length: 0.133, gain: 0.6),
+                    Ping(start: 0.186, pitch: 1175, length: 0.293, gain: 1)]
+        }
+    }
+
+    private static func render(_ notes: [Note], volume: Int) -> [Int16] {
         let total = (notes.map { $0.start + $0.length }.max() ?? 0) + 0.01
         var mix = [Double](repeating: 0, count: Int(total * rate))
         let soften = exp(-1.0 / (rate * 0.016))
@@ -251,7 +271,8 @@ private enum ConsoleSoundSynth {
             for i in dry.indices { mix[i + delay] += dry[i] * level }
         }
         let peak = mix.map { Swift.abs($0) }.max() ?? 0
-        let scale = peak > 0.9 ? 0.9 / peak : 1
+        let gain = Double(volume) / Double(ConsoleSounds.defaultVolume)
+        let scale = peak * gain > 0.9 ? 0.9 / peak : gain
         return mix.map { Int16(max(-1, min(1, $0 * scale)) * 32_000) }
     }
 
