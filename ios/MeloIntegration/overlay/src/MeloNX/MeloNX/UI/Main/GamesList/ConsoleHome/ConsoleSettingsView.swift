@@ -289,8 +289,10 @@ struct ConsoleSettingsView: View {
         .sensoryFeedback(.selection, trigger: signature)
         .sensoryFeedback(.selection, trigger: adjustCounter)
         .sensoryFeedback(.impact(weight: .light), trigger: bumpCounter)
-        .onChange(of: signature) { _, _ in ConsoleSounds.tick(enabled: ConsoleSounds.isEnabled) }
-        .onChange(of: adjustCounter) { _, _ in ConsoleSounds.tick(enabled: ConsoleSounds.isEnabled) }
+        .onChange(of: signature) { _, _ in
+            ConsoleSounds.tick(zone == .rail ? .tab : .move, enabled: ConsoleSounds.isEnabled)
+        }
+        .onChange(of: adjustCounter) { _, _ in ConsoleSounds.tick(.adjust, enabled: ConsoleSounds.isEnabled) }
         .onChange(of: rowIds) { previous, updated in
             // A controller connection or a conditional row can move the selected setting.
             let saved = previous.indices.contains(focus) ? previous[focus] : nil

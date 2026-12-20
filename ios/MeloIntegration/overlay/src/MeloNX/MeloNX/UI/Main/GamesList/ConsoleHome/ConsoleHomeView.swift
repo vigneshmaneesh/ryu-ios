@@ -121,6 +121,14 @@ struct ConsoleHomeView<GameMenu: View>: View {
         }
     }
 
+    private var cursorSound: ConsoleSound {
+        switch focus {
+        case .avatar: return .avatar
+        case .tiles: return .tile
+        case .dock: return .dock
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             let metrics = ConsoleMetrics(size: geo.size)
@@ -200,7 +208,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
         .sensoryFeedback(.selection, trigger: panelFocus)
         .sensoryFeedback(.impact(weight: .light), trigger: edgeBump)
         .sensoryFeedback(.impact(weight: .medium), trigger: launchTick)
-        .onChange(of: cursorSignature) { _, _ in ConsoleSounds.tick(enabled: menuSounds) }
+        .onChange(of: cursorSignature) { _, _ in ConsoleSounds.tick(cursorSound, enabled: menuSounds) }
         .onChange(of: panelFocus) { _, _ in ConsoleSounds.tick(enabled: menuSounds) }
         // Update/DLC/Mod Manager and the layout editor are dismissed outside this view.
         .onChange(of: activeSheet == nil && controllerEditor == nil) { _, closed in
@@ -381,7 +389,13 @@ struct ConsoleHomeView<GameMenu: View>: View {
             openPanel(.missingTitleID, sound: .error)
             return
         }
-        ConsoleSounds.play(.select)
+        switch newPage {
+        case .library: ConsoleSounds.play(.library)
+        case .profiles: ConsoleSounds.play(.profiles)
+        case .controllers: ConsoleSounds.play(.controllers)
+        case .settings, .gameSettings: ConsoleSounds.play(.settings)
+        case .gameInfo: ConsoleSounds.play(.select)
+        }
         withAnimation(ConsoleMotion.page(reduceMotion: reduceMotion)) { page = newPage }
     }
 
@@ -1430,7 +1444,7 @@ private struct ConsoleLibraryView: View {
         .consoleNavigation { event in handle(event) }
         .sensoryFeedback(.selection, trigger: focus)
         .sensoryFeedback(.impact(weight: .light), trigger: edgeBump)
-        .onChange(of: focus) { _, _ in ConsoleSounds.tick(enabled: ConsoleSounds.isEnabled) }
+        .onChange(of: focus) { _, _ in ConsoleSounds.tick(.tile, enabled: ConsoleSounds.isEnabled) }
     }
 
     private static func side(for size: CGSize) -> CGFloat {
