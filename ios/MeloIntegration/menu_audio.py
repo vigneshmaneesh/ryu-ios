@@ -1,11 +1,10 @@
 """Generate the app's original menu sounds before signing. Standard library only.
 
 v9 "console" set: crisp, dry, tactile UI sounds in the style of a home console menu. Every
-cue is built from three original synthesized parts and nothing is sampled:
+cue is built from original synthesized parts (no noise whooshes) and nothing is sampled:
   - click: a 1-2 ms noise tick through a resonant filter (the "plastic switch" attack);
   - pop:   a short rounded tone whose pitch settles within a few milliseconds, which is heard as
            a soft bubble-like pop rather than as a pitch bend;
-  - swish: filtered noise whose centre slides up or down, for pages and panels.
 A tiny two-tap early reflection gives the sounds body without an audible echo.
 Frequent cursor sounds stay under 60 ms so held navigation stays clean.
 """
@@ -80,20 +79,6 @@ def chime(start, hz, gain, *, ms=260, decay=75):
     return start, ms, gain, 1.5, sample
 
 
-def swish(start, ms, low, high, gain, *, width=700, attack=None):
-    """Filtered noise sliding from low to high Hz (or high to low) with a smooth swell."""
-    rng = random.Random(round(start * 13 + low + high * 7 + ms))
-    state = [0., 0.]
-
-    def sample(t, u):
-        hz = low * (high / low) ** u
-        radius, feedback, norm = _resonator(hz, width)
-        value = norm * rng.uniform(-1, 1) + feedback * state[0] - radius ** 2 * state[1]
-        state[1], state[0] = state[0], value
-        return value * math.sin(math.pi * u) ** 1.4
-    return start, ms, gain, attack if attack is not None else ms * .3, sample
-
-
 def tap(start, hz, gain, *, click_hz=3400, click_gain=.75, **pop_args):
     """The basic console tap: a click with a pop under it."""
     return [click(start, click_hz, gain * click_gain), pop(start + .4, hz, gain, **pop_args)]
@@ -106,7 +91,7 @@ def recipes():
         "tile": tap(0, E6, .17, click_hz=3000, ms=40, decay=8.5),
         "dock": tap(0, D6, .16, click_hz=2800, ms=38, decay=8),
         "avatar": tap(0, A6, .15, ms=34, decay=7) + [pop(16, E7, .045, ms=30, decay=6)],
-        "tab": tap(0, B6, .14, click_hz=4200, ms=32, decay=6.5) + [swish(2, 42, 2600, 5200, .025, width=1400)],
+        "tab": tap(0, B6, .14, click_hz=4200, ms=32, decay=6.5),
         "adjust": tap(0, C7, .11, click_hz=4600, click_gain=.6, ms=26, decay=5),
 
         # Confirm rises a fifth, back falls a fourth; both crisp and quick.
@@ -117,17 +102,17 @@ def recipes():
         "toggleOn": [click(0, 2400, .10)] + tap(30, A6, .15, click_hz=4400, ms=60, decay=13),
         "toggleOff": [click(0, 4000, .10)] + tap(30, D6, .14, click_hz=2400, ms=60, decay=12),
 
-        # Panels slide in and out.
-        "open": [swish(0, 95, 900, 3200, .035)] + tap(70, A6, .14, ms=80, decay=16),
-        "close": [swish(0, 95, 3200, 900, .035)] + tap(70, D6, .13, click_hz=2600, ms=80, decay=15),
+        # Panels: a quick two-tap, rising to open and falling to close.
+        "open": tap(0, E6, .12, ms=50, decay=10) + tap(45, A6, .14, ms=80, decay=16),
+        "close": tap(0, A6, .11, ms=50, decay=10) + tap(45, D6, .13, click_hz=2600, ms=80, decay=15),
 
-        # Page entries: same swell, each page with its own small motif.
-        "library": [swish(0, 120, 800, 3400, .035)] + tap(85, E6, .14) + [
-            pop(125, G6, .11, ms=70, decay=15), pop(165, C7, .10, ms=130, decay=30)],
-        "profiles": [swish(0, 120, 800, 3000, .035)] + tap(85, D6, .14) + [
-            pop(130, A6, .12, ms=140, decay=32)],
-        "settings": [swish(0, 110, 1000, 3800, .035)] + tap(80, G6, .13, click_hz=4200) + [
-            click(118, 4200, .09), pop(118.4, C7, .11, ms=120, decay=26)],
+        # Page entries: each page with its own small motif.
+        "library": tap(0, E6, .14) + [
+            pop(40, G6, .11, ms=70, decay=15), pop(80, C7, .10, ms=130, decay=30)],
+        "profiles": tap(0, D6, .14) + [
+            pop(45, A6, .12, ms=140, decay=32)],
+        "settings": tap(0, G6, .13, click_hz=4200) + [
+            click(38, 4200, .09), pop(38.4, C7, .11, ms=120, decay=26)],
         "controllers": [click(0, 2300, .13, ms=12, tail=2.4), click(55, 2900, .15, ms=12, tail=2.4)] + tap(
             56, E6, .14, click_hz=3400) + [pop(100, B6, .12, ms=130, decay=30)],
 
@@ -139,10 +124,10 @@ def recipes():
         # Notification: a gentle two-note chime.
         "notify": [chime(0, E6, .11, ms=200, decay=60), chime(95, A6, .12, ms=300, decay=95)],
 
-        # Launch: a tap, a rising swell and a bright three-note arpeggio.
-        "launch": tap(0, E6, .16) + [swish(10, 300, 500, 4200, .035, width=900)] + [
-            chime(250, E6, .10, ms=300, decay=90), chime(295, B6, .09, ms=290, decay=85),
-            chime(340, E7, .06, ms=250, decay=70)],
+        # Launch: a tap and a bright three-note arpeggio.
+        "launch": tap(0, E6, .16) + [
+            chime(60, E6, .10, ms=300, decay=90), chime(105, B6, .09, ms=290, decay=85),
+            chime(150, E7, .06, ms=250, decay=70)],
     }
 
 
