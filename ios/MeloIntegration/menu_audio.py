@@ -1,4 +1,14 @@
-"""Generate the app's original menu sounds before signing. Standard library only."""
+"""Generate the app's original menu sounds before signing. Standard library only.
+
+v9 "console" set: crisp, dry, tactile UI sounds in the style of a home console menu. Every
+cue is built from three original synthesized parts and nothing is sampled:
+  - click: a 1-2 ms noise tick through a resonant filter (the "plastic switch" attack);
+  - pop:   a short rounded tone whose pitch settles within a few milliseconds, which is heard as
+           a soft bubble-like pop rather than as a pitch bend;
+  - swish: filtered noise whose centre slides up or down, for pages and panels.
+A tiny two-tap early reflection gives the sounds body without an audible echo.
+Frequent cursor sounds stay under 60 ms so held navigation stays clean.
+"""
 import math
 import random
 import re
@@ -10,6 +20,13 @@ from pathlib import Path
 RATE = 44100
 SOURCE = Path(__file__).parent / "overlay/src/MeloNX/MeloNX/UI/Main/GamesList/ConsoleHome/ConsoleSounds.swift"
 TAU = 2 * math.pi
+CURSOR = ("move", "tab", "adjust", "tile", "dock", "avatar")
+
+# Notes (Hz).
+C5, D5, E5, G5, A5 = 523.25, 587.33, 659.26, 783.99, 880.00
+C6, D6, E6, F6, G6, A6, B6 = 1046.5, 1174.7, 1318.5, 1396.9, 1568.0, 1760.0, 1975.5
+C7, D7, E7 = 2093.0, 2349.3, 2637.0
+G4, B4 = 392.00, 493.88
 
 
 def frames(ms):
@@ -20,113 +37,169 @@ def fade(x):
     return .5 - .5 * math.cos(math.pi * min(1, x))
 
 
-def tone(start, ms, hz, gain, *, drift=0, colour=.13, attack=4, decay=3.4):
-    """A clean tone with a brief change in colour and a stable release."""
-    def sample(t, u):
-        # Integrate the frequency offset so the phase stays continuous.
-        phase = TAU * hz * (t + drift * .009 * (1 - math.exp(-t / .009)))
-        light = colour * math.exp(-6*u)
-        return (math.sin(phase) + light * (math.sin(2*phase) + .46 * math.sin(3*phase))
-                + .06 * math.sin(1.003*phase)) * math.exp(-decay*u)
-    return start, ms, gain, attack, sample
-
-
-def mist(start, ms, hz, gain, *, width=850, attack=1.4, decay=4):
-    """Band-limited noise with a short, soft onset."""
-    rng = random.Random(round(start*31 + hz*11 + ms))
+def _resonator(hz, width):
     radius = math.exp(-math.pi * width / RATE)
-    feedback = 2 * radius * math.cos(TAU * hz / RATE)
-    coefficient = math.sqrt(1 - radius**2)
-    first = second = last = 0.
+    return radius, 2 * radius * math.cos(TAU * hz / RATE), math.sqrt(1 - radius ** 2)
+
+
+def click(start, hz, gain, *, width=900, ms=9, tail=1.6):
+    """A dry tick: a very short noise burst rung through one resonant band."""
+    rng = random.Random(round(start * 37 + hz * 3 + width))
+    radius, feedback, norm = _resonator(hz, width)
+    burst = frames(1.3)
+    state = [0., 0.]
+    count = [0]
 
     def sample(t, u):
-        nonlocal first, second, last
-        current = rng.uniform(-1, 1)
-        value = coefficient * (current - last) + feedback*first - radius**2*second
-        second, first, last = first, value, current
-        return value * math.exp(-decay*u)
-    return start, ms, gain, attack, sample
+        n = count[0]
+        count[0] += 1
+        drive = rng.uniform(-1, 1) * (1 - n / burst) if n < burst else 0.
+        value = norm * drive + feedback * state[0] - radius ** 2 * state[1]
+        state[1], state[0] = state[0], value
+        return 3.2 * value * math.exp(-t / (tail / 1000))
+    return start, ms, gain, .25, sample
 
 
-def cursor(hz, gain=1, delay=0, edge=1):
-    # Separate the brief click from the rounded tone behind it.
-    # They decay independently so a held stick leaves silence between moves.
-    return [
-        mist(delay, 24, 5850, .145*gain*edge, width=1150, attack=.85),
-        mist(delay+3, 24, 3750, .043*gain*edge, width=1150),
-        tone(delay+2, 29, 6030, .047*gain*edge, drift=.042, colour=0, attack=1.2),
-        tone(delay+6, 48, hz, .071*gain, drift=-.051, attack=3.1, decay=4.6),
-        tone(delay+9, 52, hz*1.007, .019*gain, attack=5),
-    ]
+def pop(start, hz, gain, *, ms=40, decay=9, lift=.10, settle=3.5, round_=.22):
+    """A rounded tone that starts a little sharp and settles almost at once."""
+    tau = settle / 1000
+
+    def sample(t, u):
+        phase = TAU * hz * (t + lift * tau * (1 - math.exp(-t / tau)))
+        body = math.sin(phase) + round_ * math.exp(-t / .006) * math.sin(2 * phase)
+        return body * math.exp(-t / (decay / 1000))
+    return start, ms, gain, .7, sample
 
 
-def glint(delay, hz, length, gain):
-    """A light, consonant aftertone for infrequent actions."""
-    return [
-        tone(delay, length, hz, gain, drift=-.018, colour=.24, attack=4.5),
-        tone(delay+5, length*.82, hz*1.5, gain*.33, colour=.07, attack=7),
-        tone(delay+10, length*.88, hz*.5, gain*.30, attack=8),
-        tone(delay+32, length*.75, hz*2.001, gain*.085, colour=0, attack=9),
-    ]
+def chime(start, hz, gain, *, ms=260, decay=75):
+    """A soft bell-like note for notifications and launches (stretched partials, no wood)."""
+    def sample(t, u):
+        p = TAU * hz * t
+        return (math.sin(p) + .28 * math.exp(-t / .03) * math.sin(2.76 * p)
+                + .12 * math.exp(-t / .015) * math.sin(5.4 * p)) * math.exp(-t / (decay / 1000))
+    return start, ms, gain, 1.5, sample
+
+
+def swish(start, ms, low, high, gain, *, width=700, attack=None):
+    """Filtered noise sliding from low to high Hz (or high to low) with a smooth swell."""
+    rng = random.Random(round(start * 13 + low + high * 7 + ms))
+    state = [0., 0.]
+
+    def sample(t, u):
+        hz = low * (high / low) ** u
+        radius, feedback, norm = _resonator(hz, width)
+        value = norm * rng.uniform(-1, 1) + feedback * state[0] - radius ** 2 * state[1]
+        state[1], state[0] = state[0], value
+        return value * math.sin(math.pi * u) ** 1.4
+    return start, ms, gain, attack if attack is not None else ms * .3, sample
+
+
+def tap(start, hz, gain, *, click_hz=3400, click_gain=.75, **pop_args):
+    """The basic console tap: a click with a pop under it."""
+    return [click(start, click_hz, gain * click_gain), pop(start + .4, hz, gain, **pop_args)]
 
 
 def recipes():
     return {
-        "move": cursor(1234, .81, edge=.86),
-        "tab": cursor(1355, .87) + [mist(9, 68, 2350, .036, attack=8)],
-        "adjust": cursor(1460, .62, edge=.82),
-        "tile": cursor(1292) + [tone(12, 51, 1927, .011, attack=6)],
-        "dock": cursor(1174, .92, edge=1.03),
-        "avatar": cursor(1388, .85) + [tone(14, 75, 2082, .026, attack=5)],
-        "select": cursor(1175, .81) + glint(36, 1397, 142, .115),
-        "back": cursor(1320, .68, edge=.76) + [
-            mist(24, 84, 2180, .062, attack=5), tone(26, 106, 932, .093, drift=.05), tone(32, 95, 1397, .029)],
-        "toggleOn": cursor(1109, .74) + [tone(40, 86, 1480, .11, drift=-.028)],
-        "toggleOff": cursor(1245, .68) + [tone(40, 79, 932, .098, drift=.023)],
-        "open": [mist(0, 106, 1950, .063, attack=13), tone(2, 94, 784, .092)] + glint(49, 1175, 162, .111),
-        "close": [mist(0, 120, 1640, .052, attack=9), tone(2, 95, 1047, .077), tone(46, 130, 698, .096)],
-        "library": glint(0, 880, 162, .141) + glint(22, 1319, 174, .083) + [
-            tone(106, 140, 1760, .049), tone(188, 147, 1319, .021)],
-        "profiles": [tone(0, 113, 784, .146, drift=-.057, colour=.52), tone(4, 91, 988, .093)] + glint(99, 1175, 185, .127),
-        "settings": [mist(0, 36, 3580, .087), tone(3, 72, 1760, .085, colour=.38),
-                     tone(34, 61, 1319, .085, colour=.31), tone(76, 154, 1047, .12, colour=.36),
-                     tone(80, 134, 1568, .064), tone(88, 108, 2093, .029)],
-        "controllers": [mist(0, 78, 4200, .125, attack=7), tone(5, 72, 2150, .023, drift=.042),
-                        mist(118, 45, 4090, .194, width=380), mist(120, 40, 6260, .097),
-                        tone(120, 53, 3870, .098, attack=2), tone(124, 65, 1556, .043),
-                        tone(125, 58, 1046, .035)],
-        "bump": [mist(0, 72, 1600, .067, attack=4), tone(4, 74, 659, .067, colour=.075)],
-        "error": [tone(0, 113, 784, .121), tone(6, 98, 988, .055), tone(99, 151, 622, .125), tone(105, 144, 831, .056)],
-        "notify": glint(0, 988, 200, .10) + glint(82, 1480, 264, .125) + [tone(182, 204, 988, .036)],
-        "launch": cursor(1319, .75) + [mist(30, 273, 1380, .044, attack=43, decay=2.6),
-                                       tone(42, 306, 494, .083, attack=20),
-                                       tone(63, 280, 740, .069, attack=16)] + glint(93, 988, 364, .138) + [
-                                           tone(171, 297, 1480, .051, attack=12),
-                                           tone(227, 334, 1976, .023, attack=21)]
+        # Cursor movement: the most frequent sounds, so the shortest and simplest.
+        "move": tap(0, G6, .15, ms=34, decay=7),
+        "tile": tap(0, E6, .17, click_hz=3000, ms=40, decay=8.5),
+        "dock": tap(0, D6, .16, click_hz=2800, ms=38, decay=8),
+        "avatar": tap(0, A6, .15, ms=34, decay=7) + [pop(16, E7, .045, ms=30, decay=6)],
+        "tab": tap(0, B6, .14, click_hz=4200, ms=32, decay=6.5) + [swish(2, 42, 2600, 5200, .025, width=1400)],
+        "adjust": tap(0, C7, .11, click_hz=4600, click_gain=.6, ms=26, decay=5),
+
+        # Confirm rises a fifth, back falls a fourth; both crisp and quick.
+        "select": tap(0, E6, .17, click_hz=3600) + [pop(38, B6, .15, ms=110, decay=24, lift=.06)],
+        "back": tap(0, G6, .13, click_hz=2600, click_gain=.6) + [pop(40, D6, .12, ms=100, decay=20, lift=.04)],
+
+        # Toggles: a two-part switch click, landing high for on and low for off.
+        "toggleOn": [click(0, 2400, .10)] + tap(30, A6, .15, click_hz=4400, ms=60, decay=13),
+        "toggleOff": [click(0, 4000, .10)] + tap(30, D6, .14, click_hz=2400, ms=60, decay=12),
+
+        # Panels slide in and out.
+        "open": [swish(0, 95, 900, 3200, .035)] + tap(70, A6, .14, ms=80, decay=16),
+        "close": [swish(0, 95, 3200, 900, .035)] + tap(70, D6, .13, click_hz=2600, ms=80, decay=15),
+
+        # Page entries: same swell, each page with its own small motif.
+        "library": [swish(0, 120, 800, 3400, .035)] + tap(85, E6, .14) + [
+            pop(125, G6, .11, ms=70, decay=15), pop(165, C7, .10, ms=130, decay=30)],
+        "profiles": [swish(0, 120, 800, 3000, .035)] + tap(85, D6, .14) + [
+            pop(130, A6, .12, ms=140, decay=32)],
+        "settings": [swish(0, 110, 1000, 3800, .035)] + tap(80, G6, .13, click_hz=4200) + [
+            click(118, 4200, .09), pop(118.4, C7, .11, ms=120, decay=26)],
+        "controllers": [click(0, 2300, .13, ms=12, tail=2.4), click(55, 2900, .15, ms=12, tail=2.4)] + tap(
+            56, E6, .14, click_hz=3400) + [pop(100, B6, .12, ms=130, decay=30)],
+
+        # Edge of a list: a soft, low, muted thump.
+        "bump": [click(0, 1500, .06, width=600), pop(.3, G4, .21, ms=70, decay=16, lift=.05, round_=.35)],
+        # Error: two low, soft notes.
+        "error": [pop(0, B4, .19, ms=90, decay=22, round_=.3), pop(95, G4, .2, ms=130, decay=34, round_=.3)],
+
+        # Notification: a gentle two-note chime.
+        "notify": [chime(0, E6, .11, ms=200, decay=60), chime(95, A6, .12, ms=300, decay=95)],
+
+        # Launch: a tap, a rising swell and a bright three-note arpeggio.
+        "launch": tap(0, E6, .16) + [swish(10, 300, 500, 4200, .035, width=900)] + [
+            chime(250, E6, .10, ms=300, decay=90), chime(295, B6, .09, ms=290, decay=85),
+            chime(340, E7, .06, ms=250, decay=70)],
     }
+
+
+def room(mix):
+    """Two very quiet early reflections (8 and 13 ms) so the cues are not dry 'test tones'."""
+    first, second = frames(8), frames(13)
+    out = mix + [0.] * second
+    for i, v in enumerate(mix):
+        out[i + first] += .10 * v
+        out[i + second] += .06 * v
+    return out
 
 
 def render(parts):
     end = max(frames(start) + frames(length) for start, length, *_ in parts)
-    mix = [0.] * (end + frames(4))
+    mix = [0.] * (end + 1)
     for start, ms, level, attack, sample in parts:
         offset, count = frames(start), frames(ms)
-        rise = frames(attack)
-        release = frames(min(ms/3, 14))
+        rise = max(1, frames(attack))
+        release = max(1, frames(min(ms / 3, 12)))
         for i in range(count):
-            envelope = fade(i/rise) * fade((count-1-i)/release)
-            mix[offset+i] += level * envelope * sample(i/RATE, i/count)
-    return [round(32767 * v) for v in mix]
+            envelope = fade(i / rise) * fade((count - 1 - i) / release)
+            mix[offset + i] += level * envelope * sample(i / RATE, i / count)
+    mix = room(mix) + [0.] * frames(3)
+    return [round(32767 * max(-1., min(1., v))) for v in mix]
+
+
+# Loudness of each cue: the loudest 30 ms RMS at full volume, matched to the previous (v8) set so
+# the owner's tuned Menu Volume keeps the same meaning.
+TARGET = {
+    "move": 715, "tile": 914, "dock": 947, "avatar": 842, "tab": 804, "adjust": 562,
+    "select": 2036, "back": 1510, "toggleOn": 1501, "toggleOff": 1287, "open": 2055, "close": 1588,
+    "library": 2676, "profiles": 2662, "settings": 2393, "controllers": 1736, "bump": 944,
+    "error": 2327, "notify": 2600, "launch": 3465,
+}
+
+
+def loudness(clip, window=frames(30)):
+    best = 0.
+    for i in range(0, max(1, len(clip) - window), 64):
+        part = clip[i:i + window]
+        best = max(best, math.sqrt(sum(v * v for v in part) / len(part)))
+    return best
 
 
 def bank():
     source = SOURCE.read_text(encoding="utf-8").split("enum ConsoleSound:")[1].split("var isCursor")[0]
     names = {name.strip() for line in re.findall(r"^    case (.+)$", source, re.M) for name in line.split(",")}
-    clips = {name: render(parts) for name, parts in recipes().items()}
+    clips = {}
+    for name, parts in recipes().items():
+        clip = render(parts)
+        scale = TARGET[name] / loudness(clip)
+        clips[name] = [round(v * scale) for v in clip]
     if set(clips) != names:
         raise ValueError(f"Unmatched console cues: {names ^ set(clips)}")
     for name, clip in clips.items():
-        limit = 160 if name in ("move", "tab", "adjust", "tile", "dock", "avatar") else 610
+        limit = 160 if name in CURSOR else 610
         if len(clip) >= frames(limit) or clip[0] or clip[-1] or not 900 < max(map(abs, clip)) < 29500:
             raise ValueError(f"Check length, peak or endpoints for {name}")
     return clips

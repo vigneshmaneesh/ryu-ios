@@ -121,7 +121,7 @@ private enum ConsoleSoundFiles {
         if volume == 100 { return source }
         let fm = FileManager.default
         guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        let folder = caches.appendingPathComponent("ConsoleSounds-v8-\(RyuBuildInfo.build)", isDirectory: true)
+        let folder = caches.appendingPathComponent("ConsoleSounds-v9-\(RyuBuildInfo.build)", isDirectory: true)
         let url = folder.appendingPathComponent("\(sound.rawValue)-\(volume).wav")
         if fm.fileExists(atPath: url.path) { return url }
         do {
