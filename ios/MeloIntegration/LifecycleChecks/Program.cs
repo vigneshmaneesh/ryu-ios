@@ -213,6 +213,11 @@ static void UseServices(Switch device, SmApi sm)
         sm.GetServiceHandle(out int handle, ServiceName.Encode(name)).AbortOnFailure();
         return handle;
     }
+    static void Close(int handle)
+    {
+        Syscall.CloseHandle(handle);
+        Syscall.SleepThread(20_000_000); // The service notices on its own thread.
+    }
     CmifResponse Call(string what, int handle, uint command, int[] arguments, bool pid = false, HipcBufferFlags[] flags = null, PointerAndSize[] buffers = null)
     {
         Result result = ServiceUtil.SendRequest(out CmifResponse response, handle, command, pid, System.Runtime.InteropServices.MemoryMarshal.AsBytes<int>(arguments), flags ?? [], buffers ?? []);
@@ -225,6 +230,37 @@ static void UseServices(Switch device, SmApi sm)
     Expect(Word(Call("first year of the clock", Open("time:u"), 102, [])) == 2019, "first year of the clock answered");
     Call("serial number", Open("set:sys"), 68, [], flags: [Out | Map | HipcBufferFlags.FixedSize], buffers: [new(memory, 0x18)]);
     Expect(self.CpuMemory.GetSpan(memory, 14).SequenceEqual("RYU00000000000"u8), "serial number written");
+
+    Call("firmware version", Open("set:sys"), 3, [], flags: [Out | Pointer | HipcBufferFlags.FixedSize], buffers: [new(memory, 0x100)]);
+    Expect(self.CpuMemory.Read<byte>(memory) == 3, "built-in firmware version answered");
+    Call("save backup", Open("olsc:u"), 0, [], pid: true);
+    Open("olsc:s");
+    Call("Mii images", Open("miiimg"), 11, []);
+    ulong keys = new Ryujinx.Horizon.Common.HeapAllocator().Allocate(0x1000, 0x1000);
+    foreach ((uint command, byte start) in ((uint, byte)[])[(9, 7), (7, 1), (9, 7)])
+    {
+        Call("keyboard map", Open("set"), command, [], flags: [Out | Map | HipcBufferFlags.FixedSize], buffers: [new(keys, 0x1000)]);
+        Expect(self.CpuMemory.Read<byte>(keys) == start, $"keyboard map {command} starts with {self.CpuMemory.Read<byte>(keys)}");
+    }
+
+    // Closing one connection must leave the others working.
+    int addOns = Open("aoc:u"), addOnsClosed = Open("aoc:u");
+    Close(addOnsClosed);
+    Expect(Call("add-on event", addOns, 8, []).CopyHandles[0] != 0, "add-on event survived another connection");
+
+    // Network sessions closed in the order they were opened.
+    int network = Open("nifm:u"), firstNetwork = Call("network", network, 5, new int[2], pid: true).MoveHandles[0], secondNetwork = Call("network", network, 5, new int[2], pid: true).MoveHandles[0];
+    Close(firstNetwork);
+    Close(secondNetwork);
+    Expect(Call("network", network, 5, new int[2], pid: true).MoveHandles[0] != 0, "network opened again");
+
+    // Connections closed without closing their objects first must not use up the service.
+    for (int i = 0; i < 14; i++)
+    {
+        int figures = Open("nfp:user");
+        Expect(Control(figures, 0, out _) == Result.Success, $"figure reader opened, time {i + 1}");
+        Close(figures);
+    }
 
     int words = Open("ngct:u");
     self.CpuMemory.Write(memory, "some name\0"u8);
@@ -243,8 +279,7 @@ static void UseServices(Switch device, SmApi sm)
     {
         int delivery = Open("bcat:u");
         ServiceUtil.SendRequest(out _, delivery, 2, false, new byte[8]);
-        Syscall.CloseHandle(delivery);
-        Syscall.SleepThread(20_000_000);
+        Close(delivery);
     }
 
     // With missing services ignored, unknown names and unknown commands of a domain must still be answered.
@@ -282,6 +317,7 @@ static void UseServices(Switch device, SmApi sm)
     Expect(other.Wait(5000), "short network waits finished");
     Expect(self.CpuMemory.Read<int>(memory + 0x280) == first, $"long wait answered for descriptor {self.CpuMemory.Read<int>(memory + 0x280)}, not {first}");
     Expect(self.CpuMemory.Read<int>(memory + 0x380) == second, "short wait answered for its own descriptor");
+    Close(clone);
 
     // A connection the other side has closed reads as finished, not as "try again".
     var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);

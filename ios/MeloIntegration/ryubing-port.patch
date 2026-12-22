@@ -1398,6 +1398,57 @@ index 447bdced7aead433b89196867db6d092e274396e..1e5e9a90939306500a253fc95b8d8549
                          }
                      }
  
+diff --git a/src/Ryujinx.Horizon/Sdk/Nifm/GeneralServiceManager.cs b/src/Ryujinx.Horizon/Sdk/Nifm/GeneralServiceManager.cs
+index 0e3ba84cd7d9bf81c36fed3dce45cce31ee19995..d9342d3c591c8668f8f8ccc0fd0e579e562268c8 100644
+--- a/src/Ryujinx.Horizon/Sdk/Nifm/GeneralServiceManager.cs
++++ b/src/Ryujinx.Horizon/Sdk/Nifm/GeneralServiceManager.cs
+@@ -8,24 +8,37 @@ namespace Ryujinx.Horizon.Sdk.Nifm
+     {
+         private static readonly List<GeneralServiceDetail> _generalServices = [];
+ 
+-        public static int Count
+-        {
+-            get => _generalServices.Count;
+-        }
+-
+         public static void Add(GeneralServiceDetail generalServiceDetail)
+         {
+-            _generalServices.Add(generalServiceDetail);
++            lock (_generalServices)
++            {
++                // Sessions close in any order, so take the lowest ID that is free.
++                int clientId = 0;
++
++                while (_generalServices.Any(item => item.ClientId == clientId))
++                {
++                    clientId++;
++                }
++
++                generalServiceDetail.ClientId = clientId;
++                _generalServices.Add(generalServiceDetail);
++            }
+         }
+ 
+-        public static void Remove(int index)
++        public static void Remove(GeneralServiceDetail generalServiceDetail)
+         {
+-            _generalServices.RemoveAt(index);
++            lock (_generalServices)
++            {
++                _generalServices.Remove(generalServiceDetail);
++            }
+         }
+ 
+         public static GeneralServiceDetail Get(int clientId)
+         {
+-            return _generalServices.First(item => item.ClientId == clientId);
++            lock (_generalServices)
++            {
++                return _generalServices.First(item => item.ClientId == clientId);
++            }
+         }
+     }
+ }
 diff --git a/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs b/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs
 index 7eb6bd29718271b36ec1c546f19a66c09713c5c7..b52d801758cb8eb573c4c56606797cf240532d6c 100644
 --- a/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs
@@ -1410,6 +1461,78 @@ index 7eb6bd29718271b36ec1c546f19a66c09713c5c7..b52d801758cb8eb573c4c56606797cf2
 +        Thai,
      }
  }
+diff --git a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServerDomainManager.cs b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServerDomainManager.cs
+index 6ecb3ca4c424b4afa141c8b31cbc663728be8fb2..88425f14ace0fb99d64f582a1e1ac2b09567ed86 100644
+--- a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServerDomainManager.cs
++++ b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServerDomainManager.cs
+@@ -104,9 +104,9 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+                     {
+                         return null;
+                     }
+-                }
+ 
+-                return entry.Obj.Clone();
++                    return entry.Obj.Clone();
++                }
+             }
+ 
+             public override ServerDomainBase GetServerDomain()
+@@ -119,14 +119,15 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+                 EntryManager.Entry entry = _manager._entryManager.GetEntry(id);
+                 DebugUtil.Assert(entry != null);
+ 
++                obj.Acquire();
++
+                 lock (_manager._entryOwnerLock)
+                 {
+                     DebugUtil.Assert(entry.Owner == null);
++                    entry.Obj = obj;
+                     entry.Owner = this;
+                     entry.Node = _entries.AddLast(entry);
+                 }
+-
+-                entry.Obj = obj;
+             }
+ 
+             public override Result ReserveIds(Span<int> outIds)
+@@ -166,12 +167,6 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+ 
+                     entry.Owner = null;
+                     obj = entry.Obj;
+-
+-                    if (obj.ServiceObject is IDisposable disposableObj)
+-                    {
+-                        disposableObj.Dispose();
+-                    }
+-
+                     entry.Obj = null;
+                     _entries.Remove(entry.Node);
+                     entry.Node = null;
+@@ -179,6 +174,8 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+ 
+                 _manager._entryManager.FreeEntry(entry);
+ 
++                obj.Release();
++
+                 return obj;
+             }
+ 
+@@ -197,12 +194,10 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+ 
+             public void Dispose()
+             {
+-                foreach (EntryManager.Entry entry in _entries)
++                // Give the entries back too, the server has a limited number of them.
++                while (_entries.First != null)
+                 {
+-                    if (entry.Obj.ServiceObject is IDisposable disposableObj)
+-                    {
+-                        disposableObj.Dispose();
+-                    }
++                    UnregisterObject(_entries.First.Value.Id);
+                 }
+ 
+                 _manager.FreeDomain(this);
 diff --git a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchContext.cs b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchContext.cs
 index 35f5af70d7ea6c374aeeba9878be08039ba2d4b2..c89790409c398ec0e8fc0a88983fe8dbbe518155 100644
 --- a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchContext.cs
@@ -1440,6 +1563,122 @@ index b37c1ecb881fa35a6910a5f3cf39cea26e6a78af..0baa899e26a32acf657fae2bdcaf1ab0
          }
      }
  }
+diff --git a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceObjectHolder.cs b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceObjectHolder.cs
+index 67842cc9ce316e3b367d7518e924e4f4758dd602..3b8cd0c00b79534833a9bdb6d341dde684765656 100644
+--- a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceObjectHolder.cs
++++ b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceObjectHolder.cs
+@@ -1,5 +1,6 @@
+ using Ryujinx.Horizon.Results;
+ using System;
++using System.Threading;
+ 
+ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+ {
+@@ -8,17 +9,40 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+         public IServiceObject ServiceObject { get; }
+ 
+         private readonly ServiceDispatchMeta _dispatchMeta;
++        private readonly Usage _usage;
++
++        // How many sessions, domains and servers keep the object. Shared by all the copies of a holder.
++        private class Usage
++        {
++            public int Count;
++        }
+ 
+         public ServiceObjectHolder(ServiceObjectHolder objectHolder)
+         {
+             ServiceObject = objectHolder.ServiceObject;
+             _dispatchMeta = objectHolder._dispatchMeta;
++            _usage = objectHolder._usage;
+         }
+ 
+         public ServiceObjectHolder(IServiceObject serviceImpl)
+         {
+             ServiceObject = serviceImpl;
+             _dispatchMeta = new ServiceDispatchMeta(ServiceDispatchTable.Create(serviceImpl));
++            _usage = new Usage();
++        }
++
++        public void Acquire()
++        {
++            Interlocked.Increment(ref _usage.Count);
++        }
++
++        public void Release()
++        {
++            // Other sessions may still use the object, so only the last one disposes it.
++            if (Interlocked.Decrement(ref _usage.Count) == 0 && ServiceObject is IDisposable disposableObj)
++            {
++                disposableObj.Dispose();
++            }
+         }
+ 
+         public ServiceObjectHolder Clone()
+diff --git a/src/Ryujinx.Horizon/Sdk/Sf/Hipc/HipcManager.cs b/src/Ryujinx.Horizon/Sdk/Sf/Hipc/HipcManager.cs
+index b1d3df39da35a266ed9c344d7f4aca87df96b010..c129935133ad06f05d2bede9e6a11ebdfb7041c7 100644
+--- a/src/Ryujinx.Horizon/Sdk/Sf/Hipc/HipcManager.cs
++++ b/src/Ryujinx.Horizon/Sdk/Sf/Hipc/HipcManager.cs
+@@ -51,7 +51,12 @@ namespace Ryujinx.Horizon.Sdk.Sf.Hipc
+             }
+ 
+             domain.RegisterObject(objectId, _session.ServiceObjectHolder);
+-            _session.ServiceObjectHolder = new ServiceObjectHolder(domain);
++
++            // The domain keeps the object now, and the session keeps the domain.
++            ServiceObjectHolder domainHolder = new(domain);
++            domainHolder.Acquire();
++            _session.ServiceObjectHolder.Release();
++            _session.ServiceObjectHolder = domainHolder;
+ 
+             return Result.Success;
+         }
+diff --git a/src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManager.cs b/src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManager.cs
+index fe6d17654e8738080d4433b15379f0daa51e1db6..b58f291e3bdb586adc852957474abb0ef77618e0 100644
+--- a/src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManager.cs
++++ b/src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManager.cs
+@@ -86,6 +86,8 @@ namespace Ryujinx.Horizon.Sdk.Sf.Hipc
+                     return null;
+                 }
+ 
++                obj.Acquire();
++
+                 ServerSession session = new(sessionIndex, sessionHandle, obj);
+ 
+                 _sessions.Add(session);
+@@ -96,10 +98,7 @@ namespace Ryujinx.Horizon.Sdk.Sf.Hipc
+ 
+         protected override void FreeSession(ServerSession session)
+         {
+-            if (session.ServiceObjectHolder.ServiceObject is IDisposable disposableObj)
+-            {
+-                disposableObj.Dispose();
+-            }
++            session.ServiceObjectHolder.Release();
+ 
+             lock (_resourceLock)
+             {
+@@ -117,6 +116,8 @@ namespace Ryujinx.Horizon.Sdk.Sf.Hipc
+         {
+             lock (_resourceLock)
+             {
++                staticHoder?.Acquire();
++
+                 Server server = new(portIndex, portHandle, name, managed, staticHoder);
+ 
+                 _servers.Add(server);
+@@ -132,10 +133,7 @@ namespace Ryujinx.Horizon.Sdk.Sf.Hipc
+                 server.UnlinkFromMultiWaitHolder();
+                 Os.FinalizeMultiWaitHolder(server);
+ 
+-                if (server.StaticObject?.ServiceObject is IDisposable disposable)
+-                {
+-                    disposable.Dispose();
+-                }
++                server.StaticObject?.Release();
+ 
+                 if (server.Managed)
+                 {
 diff --git a/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs b/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs
 index 8ba80aa0ae8bee609349c5bd2efce705e03439f7..4a12fb6d762ad807e03247b39796d8b556455566 100644
 --- a/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs
@@ -1817,6 +2056,19 @@ index 9ebaf63995d4e6de868997ff41cfa617e84c9890..76a5ac287a7677b951de423b693a14fe
  
              return TimeResult.Success;
          }
+diff --git a/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/TimeZoneService.cs b/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/TimeZoneService.cs
+index 1c8459914289b6519f754f6c4535b14874946ecb..581e5e48f8e796067a9ca0e5b3a56974d3782f2d 100644
+--- a/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/TimeZoneService.cs
++++ b/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/TimeZoneService.cs
+@@ -70,6 +70,8 @@ namespace Ryujinx.Horizon.Services.Glue.Time.Ipc
+ 
+                     locationNames[i] = new LocationName(locationName);
+                 }
++
++                count = (uint)locationNameArray.Length;
+             }
+ 
+             return errorCode;
 diff --git a/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs b/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs
 index 6e6a0033871a967cf95d7a1358a33a3fa31b8655..61f5fb9ad57dcd92a5df4c04ffa16cc73e1b63a2 100644
 --- a/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs
@@ -1831,9 +2083,18 @@ index 6e6a0033871a967cf95d7a1358a33a3fa31b8655..61f5fb9ad57dcd92a5df4c04ffa16cc7
              HidSharedMem = new KSharedMemory(HidStorage, 0, 0, KMemoryPermission.Read);
  
 diff --git a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
-index e51d655ffc14a514435d9486e5782155aa24b395..f05a47b002bc4aeaed14f0273032f68e9e4df364 100644
+index e51d655ffc14a514435d9486e5782155aa24b395..c5855e6607b3882d68d9763d657e64da5f82a2cf 100644
 --- a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
 +++ b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
+@@ -514,7 +514,7 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
+                 return LdnResult.InvalidState;
+             }
+ 
+-            CloseStation();
++            CloseStationImpl();
+ 
+             SetState(NetworkState.AccessPoint);
+ 
 @@ -648,8 +648,7 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
                                          $"| securityConfig = {securityConfig} | userConfig = {userConfig} | networkConfig = {networkConfig}");
                                  }
@@ -1872,6 +2133,27 @@ index e51d655ffc14a514435d9486e5782155aa24b395..f05a47b002bc4aeaed14f0273032f68e
                                  break;
                              case MultiplayerMode.Disabled:
                                  NetworkClient = new LdnDisabledClient();
+diff --git a/src/Ryujinx.Horizon/Services/NetworkInterface/Ipc/GeneralService.cs b/src/Ryujinx.Horizon/Services/NetworkInterface/Ipc/GeneralService.cs
+index 7937d9a980a14b9758e0edf9fe6517564d35bf7e..9314e4a016633ddeb568a18c2696266086f3a3a7 100644
+--- a/src/Ryujinx.Horizon/Services/NetworkInterface/Ipc/GeneralService.cs
++++ b/src/Ryujinx.Horizon/Services/NetworkInterface/Ipc/GeneralService.cs
+@@ -24,7 +24,6 @@ namespace Ryujinx.Horizon.Services.NetworkInterface.Ipc
+         {
+             _generalServiceDetail = new GeneralServiceDetail
+             {
+-                ClientId = GeneralServiceManager.Count,
+                 IsAnyInternetRequestAccepted = !Device.Current.Config.DirtyHacks.IsEnabled(DirtyHack.NifmServiceDisableIsAnyInternetRequestAccepted), // NOTE: Why not accept any internet request?
+             };
+ 
+@@ -189,7 +188,7 @@ namespace Ryujinx.Horizon.Services.NetworkInterface.Ipc
+             {
+                 NetworkChange.NetworkAddressChanged -= LocalInterfaceCacheHandler;
+ 
+-                GeneralServiceManager.Remove(_generalServiceDetail.ClientId);
++                GeneralServiceManager.Remove(_generalServiceDetail);
+             }
+         }
+ 
 diff --git a/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/User.cs b/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/User.cs
 index cacd9ba505d7bb28a4abec49ebb47555b7974732..c5ee095d3fcfb00add308bf15cf5704636e3b32b 100644
 --- a/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/User.cs
@@ -2056,6 +2338,27 @@ index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..e396cdd276074a5f9eba25b4fb3a17b4
              }
          }
  
+diff --git a/src/Ryujinx.Horizon/Services/Olsc/OlscIpcServer.cs b/src/Ryujinx.Horizon/Services/Olsc/OlscIpcServer.cs
+index f9ec58981ac1b787971bf314df59f8f6515f8e19..2ff743f68b47f51577618b3a0234c644bc80609b 100644
+--- a/src/Ryujinx.Horizon/Services/Olsc/OlscIpcServer.cs
++++ b/src/Ryujinx.Horizon/Services/Olsc/OlscIpcServer.cs
+@@ -1,4 +1,4 @@
+-using Ryujinx.Horizon.Sdk.Account.Types;
++using Ryujinx.Horizon.Sdk.Olsc;
+ using Ryujinx.Horizon.Sdk.Sf.Hipc;
+ using Ryujinx.Horizon.Sdk.Sm.Types;
+ 
+@@ -26,8 +26,8 @@ namespace Ryujinx.Horizon.Services.Olsc
+             _serverManager = new OlscServerManager(Allocator, Sm, MaxPortsCount, _options, TotalMaxSessionsCount);
+ 
+ #pragma warning disable IDE0055 // Disable formatting
+-            _serverManager.RegisterServer((int)AccountPortIndex.SuperUser,   ServiceName.Encode("olsc:s"), OlscSMaxSessionsCount);
+-            _serverManager.RegisterServer((int)AccountPortIndex.Application, ServiceName.Encode("olsc:u"), OlscUMaxSessionsCount);
++            _serverManager.RegisterServer((int)OlscPortIndex.System, ServiceName.Encode("olsc:s"), OlscSMaxSessionsCount);
++            _serverManager.RegisterServer((int)OlscPortIndex.User,   ServiceName.Encode("olsc:u"), OlscUMaxSessionsCount);
+ #pragma warning restore IDE0055
+         }
+ 
 diff --git a/src/Ryujinx.Horizon/Services/Ptm/Psm/PsmIpcServer.cs b/src/Ryujinx.Horizon/Services/Ptm/Psm/PsmIpcServer.cs
 index 9fcd88574a8626753861510906c073e22368b204..83c9cefff9ed427a27a96b5c446f4de2b3a748d5 100644
 --- a/src/Ryujinx.Horizon/Services/Ptm/Psm/PsmIpcServer.cs
@@ -2089,11 +2392,33 @@ index 5c864d7616b340b2d98a6717b6aba6c3c3f04008..1c15130c33bfad551bd6ecad757a3b12
              _kernelServicesReadyEvent.Reset();
              _bootServicesReadyEvent.Reset();
              _servicesReadyEvent.Reset();
+diff --git a/src/Ryujinx.Horizon/Services/Settings/Ipc/SettingsServer.cs b/src/Ryujinx.Horizon/Services/Settings/Ipc/SettingsServer.cs
+index fb351754422da0335ef6daf3bb487d71499e1206..7a9731547df3badb9d8c697674a10620ce3bb9a2 100644
+--- a/src/Ryujinx.Horizon/Services/Settings/Ipc/SettingsServer.cs
++++ b/src/Ryujinx.Horizon/Services/Settings/Ipc/SettingsServer.cs
+@@ -205,6 +205,8 @@ namespace Ryujinx.Horizon.Services.Settings.Ipc
+ 
+             if (version == 1 && Device.Current.System.State.DesiredKeyboardLayout == (long)KeyboardLayout.Default)
+             {
++                // The map is shared, so change a copy.
++                keyCodeMap = [.. keyCodeMap];
+                 keyCodeMap[0] = 1;
+             }
+ 
 diff --git a/src/Ryujinx.Horizon/Services/Settings/Ipc/SystemSettingsServer.cs b/src/Ryujinx.Horizon/Services/Settings/Ipc/SystemSettingsServer.cs
-index 0b1931eec70e816ae1bd3b1c7ab1857c5bc3598f..580bc02c3dcff41924f73206f49942d4ab7e7e0d 100644
+index 0b1931eec70e816ae1bd3b1c7ab1857c5bc3598f..1386df13d9e2a2bc915438a92af5a1e9ace09c70 100644
 --- a/src/Ryujinx.Horizon/Services/Settings/Ipc/SystemSettingsServer.cs
 +++ b/src/Ryujinx.Horizon/Services/Settings/Ipc/SystemSettingsServer.cs
-@@ -223,7 +223,8 @@ namespace Ryujinx.Horizon.Services.Settings.Ipc
+@@ -82,6 +82,8 @@ namespace Ryujinx.Horizon.Services.Settings.Ipc
+ 
+             writer.Write(Encoding.ASCII.GetBytes(Build));
+ 
++            ms.SetLength(0x100);
++
+             firmwareVersion = MemoryMarshal.Read<FirmwareVersion>(ms.ToArray());
+ 
+             return SettingsResult.Success;
+@@ -223,7 +225,8 @@ namespace Ryujinx.Horizon.Services.Settings.Ipc
          // GetSerialNumber() -> buffer<nn::settings::system::SerialNumber, 0x16>
          public SettingsResult GetSerialNumber([Buffer(HipcBufferFlags.Out | HipcBufferFlags.MapAlias | HipcBufferFlags.FixedSize, 0x18)] out SerialNumber serialNumber)
          {
@@ -2103,6 +2428,19 @@ index 0b1931eec70e816ae1bd3b1c7ab1857c5bc3598f..580bc02c3dcff41924f73206f49942d4
  
              return SettingsResult.Success;
          }
+diff --git a/src/Ryujinx.Horizon/Services/SharedDatabase/Mii/MiiIpcServer.cs b/src/Ryujinx.Horizon/Services/SharedDatabase/Mii/MiiIpcServer.cs
+index 3bbd9c4e6e35d9e74634b6fb306c5c1855c90595..fee507490d8545fe1f25309d423b094880979f19 100644
+--- a/src/Ryujinx.Horizon/Services/SharedDatabase/Mii/MiiIpcServer.cs
++++ b/src/Ryujinx.Horizon/Services/SharedDatabase/Mii/MiiIpcServer.cs
+@@ -27,7 +27,7 @@ namespace Ryujinx.Horizon.Services.SharedDatabase.Mii
+ #pragma warning disable IDE0055 // Disable formatting
+             _serverManager.RegisterObjectForServer(new StaticService(isSystem: false), ServiceName.Encode("mii:u"), MaxSessionsCount);
+             _serverManager.RegisterObjectForServer(new StaticService(isSystem: true),  ServiceName.Encode("mii:e"), MaxSessionsCount);
+-            _serverManager.RegisterObjectForServer(new ImageDatabaseService(),         ServiceName.Encode("miimg"), MaxSessionsCount);
++            _serverManager.RegisterObjectForServer(new ImageDatabaseService(),         ServiceName.Encode("miiimg"), MaxSessionsCount);
+ #pragma warning restore IDE0055
+         }
+ 
 diff --git a/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs b/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs
 index 6aea8e62ff240169383d7a798a5a48ae6c54d18a..4ee3b5456e80e1d7d613c9c7bfb740171a5dbf28 100644
 --- a/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs
