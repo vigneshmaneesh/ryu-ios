@@ -957,6 +957,39 @@ index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..2a3e1e3af2831be77cf9a7e55c0893d6
              for (int i = 0; i < KScheduler.CpuCoresCount; i++)
              {
                  Schedulers[i].Dispose();
+diff --git a/src/Ryujinx.Horizon/Kernel/Common/KAutoObject.cs b/src/Ryujinx.Horizon/Kernel/Common/KAutoObject.cs
+index ca090b01ad17f5c9e9266a70ffb38ab4867a5b49..46766feb0873edecffeff6f6b528889dbca2f875 100644
+--- a/src/Ryujinx.Horizon/Kernel/Common/KAutoObject.cs
++++ b/src/Ryujinx.Horizon/Kernel/Common/KAutoObject.cs
+@@ -44,6 +44,28 @@ namespace Ryujinx.Horizon.Kernel.Common
+             Debug.Assert(newRefCount >= 2);
+         }
+ 
++        /// <summary>
++        /// Takes a reference, unless the last one is already gone and the object is being destroyed.
++        /// </summary>
++        public bool TryOpen()
++        {
++            int refCount = Volatile.Read(ref _referenceCount);
++
++            while (refCount > 0)
++            {
++                int current = Interlocked.CompareExchange(ref _referenceCount, refCount + 1, refCount);
++
++                if (current == refCount)
++                {
++                    return true;
++                }
++
++                refCount = current;
++            }
++
++            return false;
++        }
++
+         public void Close()
+         {
+             int newRefCount = Interlocked.Decrement(ref _referenceCount);
 diff --git a/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs b/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs
 index 7893f0b873f56ed483d3f493dfccbd67f92b6b62..0f4be4bb1413d2b400cc0eaf9b1532dce6b6aaa7 100644
 --- a/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs
@@ -1071,6 +1104,23 @@ index cffebf1caa5e22dd5c557f1243c32c12d2d3da56..c409e9d8bec00af85234667104aa229a
          }
  
          public ulong GetFreePages()
+diff --git a/src/Ryujinx.Horizon/Kernel/Process/KProcess.cs b/src/Ryujinx.Horizon/Kernel/Process/KProcess.cs
+index 1f1528763e4ae5c248d84b11a208e8c44d63f28d..5920cbfc86407c0c4c36eeffa531f856577c8796 100644
+--- a/src/Ryujinx.Horizon/Kernel/Process/KProcess.cs
++++ b/src/Ryujinx.Horizon/Kernel/Process/KProcess.cs
+@@ -1044,10 +1044,9 @@ namespace Ryujinx.Horizon.Kernel.Process
+                 {
+                     foreach (KThread thread in _threads)
+                     {
+-                        if (thread != currentThread && (thread.SchedFlags & ThreadSchedState.LowMask) != ThreadSchedState.Terminated)
++                        // A thread that ends right now is still on the list, but must not be revived and destroyed twice.
++                        if (thread != currentThread && (thread.SchedFlags & ThreadSchedState.LowMask) != ThreadSchedState.Terminated && thread.TryOpen())
+                         {
+-                            thread.Open();
+-
+                             blockedThread = thread;
+                             break;
+                         }
 diff --git a/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs b/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs
 index 8bc7413487d62cf6edcda9ecdadbce10cc6955e0..69a7ca758c62c73cc310600a19ef42ce4e0ec940 100644
 --- a/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs
