@@ -675,6 +675,106 @@ index 060fc1b405a0516d36091ebddd28756c519c08cf..4e095413577739779a07ba4a47ac8436
                  }
              }
              
+diff --git a/src/Ryujinx.Horizon.Generators/Hipc/HipcGenerator.cs b/src/Ryujinx.Horizon.Generators/Hipc/HipcGenerator.cs
+index 8450ccf5052bd614c89367068492f5824c6d1fae..d1d2f32a05ebc78a996a45290de47ae1fde02685 100644
+--- a/src/Ryujinx.Horizon.Generators/Hipc/HipcGenerator.cs
++++ b/src/Ryujinx.Horizon.Generators/Hipc/HipcGenerator.cs
+@@ -388,7 +388,7 @@ namespace Ryujinx.Horizon.Generators.Hipc
+                 {
+                     if (IsNonSpanOutBuffer(compilation, parameter))
+                     {
+-                        generator.AppendLine($"using var {argName} = CommandSerialization.GetWritableRegion(processor.GetBufferRange({index}));");
++                        generator.AppendLine($"using var {argName} = CommandSerialization.GetWritableRegion(context.BufferRanges[{index}]);");
+ 
+                         argName = $"out {GenerateSpanCastElement0(canonicalTypeName, $"{argName}.Memory.Span")}";
+                     }
+@@ -423,24 +423,24 @@ namespace Ryujinx.Horizon.Generators.Hipc
+                         case CommandArgType.Buffer:
+                             if (IsMemory(compilation, parameter))
+                             {
+-                                value = $"CommandSerialization.GetWritableRegion(processor.GetBufferRange({index}))";
++                                value = $"CommandSerialization.GetWritableRegion(context.BufferRanges[{index}])";
+                             }
+                             else if (IsReadOnlySequence(compilation, parameter))
+                             {
+-                                value = $"CommandSerialization.GetReadOnlySequence(processor.GetBufferRange({index}))";
++                                value = $"CommandSerialization.GetReadOnlySequence(context.BufferRanges[{index}])";
+                             }
+                             else if (IsReadOnlySpan(compilation, parameter))
+                             {
+                                 string spanGenericTypeName = GetCanonicalTypeNameOfGenericArgument(compilation, parameter.Type, 0);
+-                                value = GenerateSpanCast(spanGenericTypeName, $"CommandSerialization.GetReadOnlySpan(processor.GetBufferRange({index}))");
++                                value = GenerateSpanCast(spanGenericTypeName, $"CommandSerialization.GetReadOnlySpan(context.BufferRanges[{index}])");
+                             }
+                             else if (IsSpan(compilation, parameter))
+                             {
+-                                value = $"CommandSerialization.GetWritableRegion(processor.GetBufferRange({index}))";
++                                value = $"CommandSerialization.GetWritableRegion(context.BufferRanges[{index}])";
+                             }
+                             else
+                             {
+-                                value = $"CommandSerialization.GetRef<{canonicalTypeName}>(processor.GetBufferRange({index}))";
++                                value = $"CommandSerialization.GetRef<{canonicalTypeName}>(context.BufferRanges[{index}])";
+                                 isNonSpanBuffer = true;
+                             }
+ 
+@@ -566,7 +566,7 @@ namespace Ryujinx.Horizon.Generators.Hipc
+ 
+                 if (buffersCount != 0)
+                 {
+-                    generator.AppendLine($"processor.SetOutBuffers({ResponseVariableName}, {IsBufferMapAliasVariableName});");
++                    generator.AppendLine($"processor.SetOutBuffers({ResponseVariableName}, {IsBufferMapAliasVariableName}, context.BufferRanges);");
+                 }
+ 
+                 generator.AppendLine();
+@@ -669,7 +669,7 @@ namespace Ryujinx.Horizon.Generators.Hipc
+                 {
+                     if (IsNonSpanOutBuffer(compilation, parameter))
+                     {
+-                        generator.AppendLine($"using var {argName} = CommandSerialization.GetWritableRegion(processor.GetBufferRange({index}));");
++                        generator.AppendLine($"using var {argName} = CommandSerialization.GetWritableRegion(context.BufferRanges[{index}]);");
+ 
+                         argName = $"out {GenerateSpanCastElement0(canonicalTypeName, $"{argName}.Memory.Span")}";
+                     }
+@@ -704,24 +704,24 @@ namespace Ryujinx.Horizon.Generators.Hipc
+                         case CommandArgType.Buffer:
+                             if (IsMemory(compilation, parameter))
+                             {
+-                                value = $"CommandSerialization.GetWritableRegion(processor.GetBufferRange({index}))";
++                                value = $"CommandSerialization.GetWritableRegion(context.BufferRanges[{index}])";
+                             }
+                             else if (IsReadOnlySequence(compilation, parameter))
+                             {
+-                                value = $"CommandSerialization.GetReadOnlySequence(processor.GetBufferRange({index}))";
++                                value = $"CommandSerialization.GetReadOnlySequence(context.BufferRanges[{index}])";
+                             }
+                             else if (IsReadOnlySpan(compilation, parameter))
+                             {
+                                 string spanGenericTypeName = GetCanonicalTypeNameOfGenericArgument(compilation, parameter.Type, 0);
+-                                value = GenerateSpanCast(spanGenericTypeName, $"CommandSerialization.GetReadOnlySpan(processor.GetBufferRange({index}))");
++                                value = GenerateSpanCast(spanGenericTypeName, $"CommandSerialization.GetReadOnlySpan(context.BufferRanges[{index}])");
+                             }
+                             else if (IsSpan(compilation, parameter))
+                             {
+-                                value = $"CommandSerialization.GetWritableRegion(processor.GetBufferRange({index}))";
++                                value = $"CommandSerialization.GetWritableRegion(context.BufferRanges[{index}])";
+                             }
+                             else
+                             {
+-                                value = $"CommandSerialization.GetRef<{canonicalTypeName}>(processor.GetBufferRange({index}))";
++                                value = $"CommandSerialization.GetRef<{canonicalTypeName}>(context.BufferRanges[{index}])";
+                                 isNonSpanBuffer = true;
+                             }
+ 
+@@ -841,7 +841,7 @@ namespace Ryujinx.Horizon.Generators.Hipc
+ 
+                 if (buffersCount != 0)
+                 {
+-                    generator.AppendLine($"processor.SetOutBuffers({ResponseVariableName}, {IsBufferMapAliasVariableName});");
++                    generator.AppendLine($"processor.SetOutBuffers({ResponseVariableName}, {IsBufferMapAliasVariableName}, context.BufferRanges);");
+                 }
+ 
+                 generator.AppendLine();
 diff --git a/src/Ryujinx.Horizon/Common/Device.cs b/src/Ryujinx.Horizon/Common/Device.cs
 index ac6faa9dca7fb95fc869ea5fba6ea67a3bbad34c..c40c916ef1a162844b74d33b53766e34a01fcf5c 100644
 --- a/src/Ryujinx.Horizon/Common/Device.cs
@@ -1084,6 +1184,35 @@ index cb6ae8d8e5fa2707c9994b173da71479d0b0a5af..b27a2801f06092d4ed11a6f9d38b9c9b
  
              return AccountResult.Success;
          }
+diff --git a/src/Ryujinx.Horizon/Sdk/Am/Service/ILibraryAppletCreator.cs b/src/Ryujinx.Horizon/Sdk/Am/Service/ILibraryAppletCreator.cs
+index 22807b4ecfd491798164524a978c03d63ce6a088..61af08a3977cefc2aae584a59c57676a852a9bfd 100644
+--- a/src/Ryujinx.Horizon/Sdk/Am/Service/ILibraryAppletCreator.cs
++++ b/src/Ryujinx.Horizon/Sdk/Am/Service/ILibraryAppletCreator.cs
+@@ -19,7 +19,7 @@ namespace Ryujinx.Horizon.Sdk.Am.Service
+         
+         public AmResult CreateStorage(long size, out IStorage storage);
+         public AmResult CreateTransferMemoryStorage(
+-            bool isReadOnly,
++            bool isWritable,
+             long size,
+             int handle,
+             out IStorage storage);
+diff --git a/src/Ryujinx.Horizon/Sdk/Bcat/Types/BcatPortIndex.cs b/src/Ryujinx.Horizon/Sdk/Bcat/Types/BcatPortIndex.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..84c238091eb944c6b2436bcc1edfcc2295a26e19
+--- /dev/null
++++ b/src/Ryujinx.Horizon/Sdk/Bcat/Types/BcatPortIndex.cs
+@@ -0,0 +1,10 @@
++namespace Ryujinx.Horizon.Sdk.Bcat.Types
++{
++    enum BcatPortIndex
++    {
++        Admin,
++        Manager,
++        User,
++        System,
++    }
++}
 diff --git a/src/Ryujinx.Horizon/Sdk/Fssrv/Impl/VirtualFileSystem.cs b/src/Ryujinx.Horizon/Sdk/Fssrv/Impl/VirtualFileSystem.cs
 index fa6fd5ca686fa5ca8669dc71dd4f9efef25e933e..7ade00d40b2d84f50ad6e2524632b3e33c51addb 100644
 --- a/src/Ryujinx.Horizon/Sdk/Fssrv/Impl/VirtualFileSystem.cs
@@ -1167,6 +1296,24 @@ index 66f3dd3b6aaaad688baf31f28762e191893bdf83..fb87f7e2636547556c2f9444057edc2a
      struct SecurityConfig
      {
          public SecurityMode SecurityMode;
+diff --git a/src/Ryujinx.Horizon/Sdk/Mii/UtilityImpl.cs b/src/Ryujinx.Horizon/Sdk/Mii/UtilityImpl.cs
+index b02d8111bb883e613e893761aa41bd86c2d3507c..15d1b755b3d159a372fa9bd1a4378cf000133e81 100644
+--- a/src/Ryujinx.Horizon/Sdk/Mii/UtilityImpl.cs
++++ b/src/Ryujinx.Horizon/Sdk/Mii/UtilityImpl.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common;
+ using Ryujinx.Common.Utilities;
+ using Ryujinx.Horizon.Sdk.Mii.Types;
+ using Ryujinx.Horizon.Sdk.Timesrv.Clock.Types;
+@@ -21,7 +22,7 @@ namespace Ryujinx.Horizon.Sdk.Mii
+             // TODO: also figure out a more accurate way to do this? - LotP
+             // TimeSpanType time = PscService.TimeManager.TickBasedSteadyClock.GetCurrentRawTimePoint();
+ 
+-            TimeSpanType time = new();
++            TimeSpanType time = new(PerformanceCounter.ElapsedNanoseconds);
+             
+             _w = (uint)(time.NanoSeconds & uint.MaxValue);
+             _z = (uint)((time.NanoSeconds >> 32) & uint.MaxValue);
 diff --git a/src/Ryujinx.Horizon/Sdk/Ncm/Impl/ContentManager.cs b/src/Ryujinx.Horizon/Sdk/Ncm/Impl/ContentManager.cs
 index 447bdced7aead433b89196867db6d092e274396e..1e5e9a90939306500a253fc95b8d8549d17c9bf9 100644
 --- a/src/Ryujinx.Horizon/Sdk/Ncm/Impl/ContentManager.cs
@@ -1263,6 +1410,121 @@ index 7eb6bd29718271b36ec1c546f19a66c09713c5c7..b52d801758cb8eb573c4c56606797cf2
 +        Thai,
      }
  }
+diff --git a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchContext.cs b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchContext.cs
+index 35f5af70d7ea6c374aeeba9878be08039ba2d4b2..c89790409c398ec0e8fc0a88983fe8dbbe518155 100644
+--- a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchContext.cs
++++ b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchContext.cs
+@@ -11,6 +11,7 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+         public ServerMessageProcessor Processor;
+         public HandlesToClose HandlesToClose;
+         public PointerAndSize PointerBuffer;
++        public PointerAndSize[] BufferRanges;
+         public ReadOnlySpan<byte> InMessageBuffer;
+         public Span<byte> OutMessageBuffer;
+         public HipcMessage Request;
+diff --git a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchTableBase.cs b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchTableBase.cs
+index b37c1ecb881fa35a6910a5f3cf39cea26e6a78af..0baa899e26a32acf657fae2bdcaf1ab0eb82d2cc 100644
+--- a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchTableBase.cs
++++ b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchTableBase.cs
+@@ -129,8 +129,12 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+ 
+         private static void PrepareForStubReply(scoped ref ServiceDispatchContext context, out Span<byte> outRawData)
+         {
+-            HipcMessageData response = HipcMessage.WriteResponse(context.OutMessageBuffer, 0, 0x20 / sizeof(uint), 0, 0);
++            // Replies to domain objects carry a domain header first.
++            int domainHeaderSize = context.Processor is DomainServiceObjectProcessor ? Unsafe.SizeOf<CmifDomainOutHeader>() : 0;
++            HipcMessageData response = HipcMessage.WriteResponse(context.OutMessageBuffer, 0, (0x20 + domainHeaderSize) / sizeof(uint), 0, 0);
+             outRawData = MemoryMarshal.Cast<uint, byte>(response.DataWords);
++            outRawData[..domainHeaderSize].Clear();
++            outRawData = outRawData[domainHeaderSize..];
+         }
+     }
+ }
+diff --git a/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs b/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs
+index 8ba80aa0ae8bee609349c5bd2efce705e03439f7..4a12fb6d762ad807e03247b39796d8b556455566 100644
+--- a/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs
++++ b/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs
+@@ -15,7 +15,6 @@ namespace Ryujinx.Horizon.Sdk.Sf
+ 
+         private readonly int[] _inOffsets;
+         private readonly int[] _outOffsets;
+-        private readonly PointerAndSize[] _bufferRanges;
+ 
+         private readonly bool _hasInProcessIdHolder;
+         private readonly int _inObjectsCount;
+@@ -118,8 +117,6 @@ namespace Ryujinx.Horizon.Sdk.Sf
+                 _inOffsets = RawDataOffsetCalculator.CalculateTipc(args.Where(x => x.Type == CommandArgType.InArgument).ToArray());
+                 _outOffsets = RawDataOffsetCalculator.CalculateTipc(args.Where(x => x.Type == CommandArgType.OutArgument).ToArray());
+             }
+-            
+-            _bufferRanges = new PointerAndSize[args.Length];
+         }
+ 
+         public int GetInArgOffset(int argIndex)
+@@ -132,15 +129,13 @@ namespace Ryujinx.Horizon.Sdk.Sf
+             return _outOffsets[argIndex];
+         }
+ 
+-        public PointerAndSize GetBufferRange(int argIndex)
+-        {
+-            return _bufferRanges[argIndex];
+-        }
+-
+         public Result ProcessBuffers(ref ServiceDispatchContext context, scoped Span<bool> isBufferMapAlias, ServerMessageRuntimeMetadata runtimeMetadata)
+         {
+             bool mapAliasBuffersValid = true;
+ 
++            // Cloned sessions run the same command on several threads, so the ranges must belong to the request.
++            PointerAndSize[] bufferRanges = context.BufferRanges = new PointerAndSize[_args.Length];
++
+             ulong pointerBufferTail = context.PointerBuffer.Address;
+             ulong pointerBufferHead = pointerBufferTail + context.PointerBuffer.Size;
+ 
+@@ -198,7 +193,7 @@ namespace Ryujinx.Horizon.Sdk.Sf
+                         ? context.Request.Data.SendBuffers[sendMapAliasIndex++]
+                         : context.Request.Data.ReceiveBuffers[recvMapAliasIndex++];
+ 
+-                    _bufferRanges[i] = new PointerAndSize(descriptor.Address, descriptor.Size);
++                    bufferRanges[i] = new PointerAndSize(descriptor.Address, descriptor.Size);
+ 
+                     if (!IsMapTransferModeValid(flags, descriptor.Mode))
+                     {
+@@ -215,7 +210,7 @@ namespace Ryujinx.Horizon.Sdk.Sf
+                         ulong address = descriptor.Address;
+                         ulong size = descriptor.Size;
+ 
+-                        _bufferRanges[i] = new PointerAndSize(address, size);
++                        bufferRanges[i] = new PointerAndSize(address, size);
+ 
+                         if (size != 0)
+                         {
+@@ -241,7 +236,7 @@ namespace Ryujinx.Horizon.Sdk.Sf
+                         }
+ 
+                         pointerBufferHead = BitUtils.AlignDown(pointerBufferHead - size, 0x10UL);
+-                        _bufferRanges[i] = new PointerAndSize(pointerBufferHead, size);
++                        bufferRanges[i] = new PointerAndSize(pointerBufferHead, size);
+                     }
+                 }
+             }
+@@ -274,7 +269,7 @@ namespace Ryujinx.Horizon.Sdk.Sf
+             return mode == HipcBufferMode.Normal;
+         }
+ 
+-        public void SetOutBuffers(HipcMessageData response, ReadOnlySpan<bool> isBufferMapAlias)
++        public void SetOutBuffers(HipcMessageData response, ReadOnlySpan<bool> isBufferMapAlias, PointerAndSize[] bufferRanges)
+         {
+             int recvPointerIndex = 0;
+ 
+@@ -291,7 +286,7 @@ namespace Ryujinx.Horizon.Sdk.Sf
+                     continue;
+                 }
+ 
+-                PointerAndSize buffer = _bufferRanges[i];
++                PointerAndSize buffer = bufferRanges[i];
+ 
+                 if ((flags & HipcBufferFlags.Pointer) != 0)
+                 {
 diff --git a/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs b/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs
 index 685ab68d5d84567555757a83792e40c2fb46dba7..7681a91ef5a04d6308d91683188770274c237eed 100644
 --- a/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs
@@ -1278,10 +1540,18 @@ index 685ab68d5d84567555757a83792e40c2fb46dba7..7681a91ef5a04d6308d9168318877027
      {
          public ulong TvSec;
 diff --git a/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs b/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs
-index 4ed02f33a7a352fbcf8eb620a056cd9366206238..1205cc6712336c6b2116dbb747a3357b3bb576c4 100644
+index 4ed02f33a7a352fbcf8eb620a056cd9366206238..0eea0391c154b301621739c5a8aec3292cb275f2 100644
 --- a/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs
 +++ b/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs
-@@ -125,7 +125,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+@@ -22,6 +22,7 @@ using Ryujinx.Horizon.Sdk.Sm;
+ using Ryujinx.Horizon.Sdk.Sm.Types;
+ using Ryujinx.Horizon.Services.Account;
+ using Ryujinx.Horizon.Services.Ncm;
++using Ryujinx.Horizon.Services.Sm;
+ using System;
+ using System.Numerics;
+ using System.Threading;
+@@ -125,7 +126,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
              arp.GetApplicationControlProperty(out ApplicationControlProperty nacp, applicationInstanceId);
              
              // Mask out the low nibble of the program ID to get the application ID
@@ -1290,7 +1560,7 @@ index 4ed02f33a7a352fbcf8eb620a056cd9366206238..1205cc6712336c6b2116dbb747a3357b
              LibHac.Ns.ApplicationControlProperty libHacNacp = nacp;
              LibHac.Account.Uid uid = new(userId.High, userId.Low);
  
-@@ -141,7 +141,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+@@ -141,7 +142,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
              // ConvertApplicationLanguageToLanguageCode compares language code strings and returns the index
              // TODO: When above calls are implemented, switch to using ns:am
  
@@ -1299,7 +1569,7 @@ index 4ed02f33a7a352fbcf8eb620a056cd9366206238..1205cc6712336c6b2116dbb747a3357b
              
              using ArpApi arp = new();
              arp.GetApplicationInstanceId(out ulong applicationInstanceId, _pid);
-@@ -154,8 +154,6 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+@@ -154,8 +155,6 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
  
                  return AmResult.Success;
              }
@@ -1308,7 +1578,7 @@ index 4ed02f33a7a352fbcf8eb620a056cd9366206238..1205cc6712336c6b2116dbb747a3357b
  
              // If desired language is not supported by application, use first supported language from TitleLanguage.
              // TODO: In the future, a GUI could enable user-specified search priority
-@@ -249,7 +247,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+@@ -249,7 +248,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
              arp.GetApplicationControlProperty(out ApplicationControlProperty nacp, applicationInstanceId);
              
              // Mask out the low nibble of the program ID to get the application ID
@@ -1317,6 +1587,144 @@ index 4ed02f33a7a352fbcf8eb620a056cd9366206238..1205cc6712336c6b2116dbb747a3357b
              LibHac.Ns.ApplicationControlProperty libHacNacp = nacp;
  
              LibHac.Result result = LibHac.Fs.ApplicationSaveDataManagement.CreateApplicationCacheStorage(AmService.AmClient.Fs, 
+@@ -702,18 +701,13 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+ 
+                 Device.Current.LoadNca(filePath);
+ 
+-                // TODO: make service process Sm api accessible to services
+-
+-                SmApi sm = new();
+-
+-                int handle = 0;
++                ServiceName jitName = ServiceName.Encode("jit:u");
+ 
+-                while (handle == 0)
++                while (!SmIpcServer.IsServiceRegistered(jitName) && !ServiceTable.ServiceShutdownEvent.WaitOne(0))
+                 {
+-                    sm.GetServiceHandle(out handle, ServiceName.Encode("jit:u"));
++                    Syscall.SleepThread(10_000_000);
++                    Horizon.CurrentThread.HandlePostSyscall();
+                 }
+-                
+-                Syscall.CloseHandle(handle);
+             }
+ 
+             return AmResult.Success;
+diff --git a/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/LibraryAppletCreator.cs b/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/LibraryAppletCreator.cs
+index c56638f6147c556d74845af2c16abfc180851a32..2d7ee4aad0abf37717987fef0b1222beedb6d1f4 100644
+--- a/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/LibraryAppletCreator.cs
++++ b/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/LibraryAppletCreator.cs
+@@ -56,7 +56,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+         [CmifCommand(11)]
+         // CreateTransferMemoryStorage(b8, u64, handle<copy>) -> object<nn::am::service::IStorage>
+         public AmResult CreateTransferMemoryStorage(
+-            bool isReadOnly,
++            bool isWritable,
+             long size,
+             [CopyHandle] int handle,
+             out IStorage storage)
+@@ -76,7 +76,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+ 
+             Syscall.CloseHandle(handle);
+ 
+-            storage = new Storage(data, isReadOnly);
++            storage = new Storage(data, !isWritable);
+ 
+             return AmResult.Success;
+         }
+diff --git a/src/Ryujinx.Horizon/Services/AppletManager/Caps/Ipc/ScreenShotApplicationService.cs b/src/Ryujinx.Horizon/Services/AppletManager/Caps/Ipc/ScreenShotApplicationService.cs
+index a4a2430b368dad0e6e89dbe5d1aebe7f09231166..3806b3510e781c408e84e8174e7b07b73276d59e 100644
+--- a/src/Ryujinx.Horizon/Services/AppletManager/Caps/Ipc/ScreenShotApplicationService.cs
++++ b/src/Ryujinx.Horizon/Services/AppletManager/Caps/Ipc/ScreenShotApplicationService.cs
+@@ -111,7 +111,11 @@ namespace Ryujinx.Horizon.Services.AppletManager.Caps.Ipc
+ 
+             // TODO: Use the userIdList data.
+ 
+-            CapsResult resultCode = CaptureService.CaptureManager.SaveScreenShot(screenshotBuffer, appletResourceUserId, Horizon.GetCurrentProcess().TitleId, out applicationAlbumEntry);
++            // This command carries no process ID, so the caller is found through its applet resource user ID.
++            ulong pid = AmService.AppletManager.AppletResourceUserIds.GetData<ulong>((int)appletResourceUserId.Id);
++            ulong titleId = Device.Current.System.GetProcessByPid(pid)?.TitleId ?? 0;
++
++            CapsResult resultCode = CaptureService.CaptureManager.SaveScreenShot(screenshotBuffer, appletResourceUserId, titleId, out applicationAlbumEntry);
+ 
+             return resultCode;
+         }
+diff --git a/src/Ryujinx.Horizon/Services/Bcat/Bcat/BcatIpcServer.cs b/src/Ryujinx.Horizon/Services/Bcat/Bcat/BcatIpcServer.cs
+index 8bb4cb22ec1b00730b98c3a929c98a7085691ef9..55708962f909a98eaac26cde63928a9dda56e1bc 100644
+--- a/src/Ryujinx.Horizon/Services/Bcat/Bcat/BcatIpcServer.cs
++++ b/src/Ryujinx.Horizon/Services/Bcat/Bcat/BcatIpcServer.cs
+@@ -2,7 +2,6 @@ using Ryujinx.Horizon.Kernel.Threading;
+ using Ryujinx.Horizon.Sdk.Bcat.Types;
+ using Ryujinx.Horizon.Sdk.Sf.Hipc;
+ using Ryujinx.Horizon.Sdk.Sm.Types;
+-using Ryujinx.Horizon.Services.Bcat.Bcat.Ipc;
+ 
+ namespace Ryujinx.Horizon.Services.Bcat.Bcat
+ {
+@@ -16,7 +15,7 @@ namespace Ryujinx.Horizon.Services.Bcat.Bcat
+         private const int MaxDomainObjects = 64;
+         private const int MaxPortsCount = 4;
+         
+-        private ServerManager _serverManager;
++        private BcatServerManager _serverManager;
+ 
+         private static readonly ManagerOptions _managerOptions = new(PointerBufferSize, MaxDomains, MaxDomainObjects, false);
+ 
+@@ -24,13 +23,13 @@ namespace Ryujinx.Horizon.Services.Bcat.Bcat
+         {
+             Horizon.CurrentThread.HostThread.Name = "{Bcat BcatServer #0}";
+             
+-            _serverManager = new ServerManager(Allocator, Sm, MaxPortsCount, _managerOptions, TotalMaxSessionsCount);
++            _serverManager = new BcatServerManager(Allocator, Sm, MaxPortsCount, _managerOptions, TotalMaxSessionsCount);
+ 
+ #pragma warning disable IDE0055 // Disable formatting
+-            _serverManager.RegisterObjectForServer(new ServiceCreator("bcat:a", BcatServicePermissionLevel.Admin),   ServiceName.Encode("bcat:a"), MaxSessionsCount);
+-            _serverManager.RegisterObjectForServer(new ServiceCreator("bcat:m", BcatServicePermissionLevel.Manager), ServiceName.Encode("bcat:m"), MaxSessionsCount);
+-            _serverManager.RegisterObjectForServer(new ServiceCreator("bcat:u", BcatServicePermissionLevel.User),    ServiceName.Encode("bcat:u"), MaxSessionsCount);
+-            _serverManager.RegisterObjectForServer(new ServiceCreator("bcat:s", BcatServicePermissionLevel.System),  ServiceName.Encode("bcat:s"), MaxSessionsCount);
++            _serverManager.RegisterServer((int)BcatPortIndex.Admin,   ServiceName.Encode("bcat:a"), MaxSessionsCount);
++            _serverManager.RegisterServer((int)BcatPortIndex.Manager, ServiceName.Encode("bcat:m"), MaxSessionsCount);
++            _serverManager.RegisterServer((int)BcatPortIndex.User,    ServiceName.Encode("bcat:u"), MaxSessionsCount);
++            _serverManager.RegisterServer((int)BcatPortIndex.System,  ServiceName.Encode("bcat:s"), MaxSessionsCount);
+ #pragma warning restore IDE0055
+         }
+ 
+diff --git a/src/Ryujinx.Horizon/Services/Bcat/Bcat/BcatServerManager.cs b/src/Ryujinx.Horizon/Services/Bcat/Bcat/BcatServerManager.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc7d0536581a3dbc56658fad9ab7ff6b52507c3d
+--- /dev/null
++++ b/src/Ryujinx.Horizon/Services/Bcat/Bcat/BcatServerManager.cs
+@@ -0,0 +1,30 @@
++using Ryujinx.Horizon.Common;
++using Ryujinx.Horizon.Results;
++using Ryujinx.Horizon.Sdk.Bcat.Types;
++using Ryujinx.Horizon.Sdk.Sf.Hipc;
++using Ryujinx.Horizon.Sdk.Sm;
++using Ryujinx.Horizon.Services.Bcat.Bcat.Ipc;
++using System;
++
++namespace Ryujinx.Horizon.Services.Bcat.Bcat
++{
++    // Closing a session disposes its object, so every connection needs its own ServiceCreator.
++    class BcatServerManager : ServerManager
++    {
++        public BcatServerManager(HeapAllocator allocator, SmApi sm, int maxPorts, ManagerOptions options, int maxSessions) : base(allocator, sm, maxPorts, options, maxSessions)
++        {
++        }
++
++        protected override Result OnNeedsToAccept(int portIndex, Server server)
++        {
++            return (BcatPortIndex)portIndex switch
++            {
++                BcatPortIndex.Admin => AcceptImpl(server, new ServiceCreator("bcat:a", BcatServicePermissionLevel.Admin)),
++                BcatPortIndex.Manager => AcceptImpl(server, new ServiceCreator("bcat:m", BcatServicePermissionLevel.Manager)),
++                BcatPortIndex.User => AcceptImpl(server, new ServiceCreator("bcat:u", BcatServicePermissionLevel.User)),
++                BcatPortIndex.System => AcceptImpl(server, new ServiceCreator("bcat:s", BcatServicePermissionLevel.System)),
++                _ => throw new ArgumentOutOfRangeException(nameof(portIndex)),
++            };
++        }
++    }
++}
 diff --git a/src/Ryujinx.Horizon/Services/Display/DisplayService.cs b/src/Ryujinx.Horizon/Services/Display/DisplayService.cs
 index e02f484a32b67e1bf6ce61bd8dfc91cc1def9782..1a7a91d25b547aebccc139941ef7c64ffd66c579 100644
 --- a/src/Ryujinx.Horizon/Services/Display/DisplayService.cs
@@ -1360,7 +1768,7 @@ index e02f484a32b67e1bf6ce61bd8dfc91cc1def9782..1a7a91d25b547aebccc139941ef7c64f
      }
  }
 diff --git a/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs b/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs
-index e8c786c2e2221e671f920551ef25cd09f2bbf960..b592f2f3af6bb2576d662b8f6bacd73ad530220d 100644
+index e8c786c2e2221e671f920551ef25cd09f2bbf960..843a71b2dfce31e7d0200bc8b26db747289a7326 100644
 --- a/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs
 +++ b/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs
 @@ -699,7 +699,7 @@ namespace Ryujinx.Horizon.Services.Filesystem.Ipc
@@ -1381,7 +1789,13 @@ index e8c786c2e2221e671f920551ef25cd09f2bbf960..b592f2f3af6bb2576d662b8f6bacd73a
              using SharedRef<LibHac.Fs.IStorage> sharedStorage = new(strg);
              using SharedRef<LibHac.FsSrv.Sf.IStorage> sfStorage = new(new LibHac.FsSrv.Impl.StorageInterfaceAdapter(ref sharedStorage.Ref));
  
-@@ -809,7 +809,7 @@ namespace Ryujinx.Horizon.Services.Filesystem.Ipc
+@@ -804,12 +804,12 @@ namespace Ryujinx.Horizon.Services.Filesystem.Ipc
+             byte programIndex,
+             out IStorage storage)
+         {
+-            if ((Horizon.GetCurrentProcess().TitleId & 15L) != programIndex)
++            if ((Device.Current.System.GetProcessByPid(_pid).TitleId & 0xFul) != programIndex)
+             {
                  throw new NotImplementedException($"Accessing storage from other programs is not supported (program index = {programIndex}).");
              }
  
@@ -1390,6 +1804,19 @@ index e8c786c2e2221e671f920551ef25cd09f2bbf960..b592f2f3af6bb2576d662b8f6bacd73a
              using SharedRef<LibHac.Fs.IStorage> sharedStorage = new(strg);
              using SharedRef<LibHac.FsSrv.Sf.IStorage> sfStorage = new(new LibHac.FsSrv.Impl.StorageInterfaceAdapter(ref sharedStorage.Ref));
  
+diff --git a/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/StaticService.cs b/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/StaticService.cs
+index 9ebaf63995d4e6de868997ff41cfa617e84c9890..76a5ac287a7677b951de423b693a14fefd672a7c 100644
+--- a/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/StaticService.cs
++++ b/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/StaticService.cs
+@@ -125,7 +125,7 @@ namespace Ryujinx.Horizon.Services.Glue.Time.Ipc
+                 throw new InvalidOperationException("standard_user_clock_initial_year isn't defined in system settings!");
+             }
+ 
+-            initialYear = (uint)standardUserSystemClockInitialYear;
++            initialYear = (uint)(int)standardUserSystemClockInitialYear;
+ 
+             return TimeResult.Success;
+         }
 diff --git a/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs b/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs
 index 6e6a0033871a967cf95d7a1358a33a3fa31b8655..61f5fb9ad57dcd92a5df4c04ffa16cc73e1b63a2 100644
 --- a/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs
@@ -1404,10 +1831,20 @@ index 6e6a0033871a967cf95d7a1358a33a3fa31b8655..61f5fb9ad57dcd92a5df4c04ffa16cc7
              HidSharedMem = new KSharedMemory(HidStorage, 0, 0, KMemoryPermission.Read);
  
 diff --git a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
-index e51d655ffc14a514435d9486e5782155aa24b395..36d8dd8ccdd40da98c7a81a0571e6a4a8ce281f8 100644
+index e51d655ffc14a514435d9486e5782155aa24b395..f05a47b002bc4aeaed14f0273032f68e9e4df364 100644
 --- a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
 +++ b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
-@@ -982,8 +982,6 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
+@@ -648,8 +648,7 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
+                                         $"| securityConfig = {securityConfig} | userConfig = {userConfig} | networkConfig = {networkConfig}");
+                                 }
+                                 
+-                                SetState(NetworkState.AccessPointCreated);
+-
++                                // The state changes when the client reports that the network exists.
+                                 return LdnResult.Success;
+                             }
+                             else
+@@ -982,8 +981,6 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
                                          $"| securityConfig = {securityConfig} | userConfig = {userConfig} " +
                                          $"| localCommunicationVersion = {localCommunicationVersion} | connectionOption = {connectionOption} | networkConfig = {networkConfig}");
                                  }
@@ -1416,7 +1853,7 @@ index e51d655ffc14a514435d9486e5782155aa24b395..36d8dd8ccdd40da98c7a81a0571e6a4a
                              }
                          }
                      }
-@@ -1173,7 +1171,17 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
+@@ -1173,7 +1170,17 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
  
                                  break;
                              case MultiplayerMode.LdnMitm:
@@ -1435,6 +1872,49 @@ index e51d655ffc14a514435d9486e5782155aa24b395..36d8dd8ccdd40da98c7a81a0571e6a4a
                                  break;
                              case MultiplayerMode.Disabled:
                                  NetworkClient = new LdnDisabledClient();
+diff --git a/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/User.cs b/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/User.cs
+index cacd9ba505d7bb28a4abec49ebb47555b7974732..c5ee095d3fcfb00add308bf15cf5704636e3b32b 100644
+--- a/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/User.cs
++++ b/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/User.cs
+@@ -26,7 +26,7 @@ namespace Ryujinx.Horizon.Services.Nfc.Ipc.Mifare
+         [CmifCommand(0)]
+         public MifareResult Initialize(
+             AppletResourceUserId uid,
+-            ulong pid,
++            [ClientProcessId] ulong pid,
+             ulong pidPlaceholder,
+             [Buffer(HipcBufferFlags.In | HipcBufferFlags.MapAlias)] Span<RequiredMcuVersionData> requiredMcuVersionData)
+         {
+diff --git a/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/UserManager.cs b/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/UserManager.cs
+index e76af807d72b221e55f692671f1ce12158d41788..702ae4299bd613b5dd5ca6185874a82731a0e459 100644
+--- a/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/UserManager.cs
++++ b/src/Ryujinx.Horizon/Services/Nfc/Ipc/Mifare/UserManager.cs
+@@ -1,10 +1,12 @@
+ using Ryujinx.Horizon.Sdk.Nfc.Mifare;
+ using Ryujinx.Horizon.Sdk.Nfc.Mifare.Detail;
++using Ryujinx.Horizon.Sdk.Sf;
+ 
+ namespace Ryujinx.Horizon.Services.Nfc.Ipc.Mifare
+ {
+     partial class UserManager : IUserManager
+     {
++        [CmifCommand(0)]
+         public MifareResult CreateUserInterface(out IUser service)
+         {
+             service = new User();
+diff --git a/src/Ryujinx.Horizon/Services/Nfc/Ipc/Nfc/User.cs b/src/Ryujinx.Horizon/Services/Nfc/Ipc/Nfc/User.cs
+index 2379738c14c3a52ee85e1bf661eb58f41594bd1e..230acb863b5efcb394cae0b00dc379b54773e2ce 100644
+--- a/src/Ryujinx.Horizon/Services/Nfc/Ipc/Nfc/User.cs
++++ b/src/Ryujinx.Horizon/Services/Nfc/Ipc/Nfc/User.cs
+@@ -25,7 +25,7 @@ namespace Ryujinx.Horizon.Services.Nfc.Ipc.Nfc
+         // Initialize(u64, u64, pid, buffer<unknown, 5>)
+         public NfcResult Initialize(
+             AppletResourceUserId uid, 
+-            ulong pid, 
++            [ClientProcessId] ulong pid, 
+             ulong pidPlaceholder,
+             [Buffer(HipcBufferFlags.In | HipcBufferFlags.MapAlias)] Span<RequiredMcuVersionData> requiredMcuVersionData)
+         {
 diff --git a/src/Ryujinx.Horizon/Services/Nfc/NfcService.cs b/src/Ryujinx.Horizon/Services/Nfc/NfcService.cs
 index 1258bf4bfa9bc9783145f774759d9c3db52047db..b3c69cfdbd7d089cea34fecda58af9092fc4a9f9 100644
 --- a/src/Ryujinx.Horizon/Services/Nfc/NfcService.cs
@@ -1446,6 +1926,45 @@ index 1258bf4bfa9bc9783145f774759d9c3db52047db..b3c69cfdbd7d089cea34fecda58af909
 +
 +            NfcDevices.Clear();
          }
+     }
+ }
+diff --git a/src/Ryujinx.Horizon/Services/Ngc/Ngct/Ipc/Service.cs b/src/Ryujinx.Horizon/Services/Ngc/Ngct/Ipc/Service.cs
+index ee4d34e5e34478bd6f21447b4cf5201dfe670bb3..3e5cbfc4053aba949b823da8adf9b22f12587599 100644
+--- a/src/Ryujinx.Horizon/Services/Ngc/Ngct/Ipc/Service.cs
++++ b/src/Ryujinx.Horizon/Services/Ngc/Ngct/Ipc/Service.cs
+@@ -1,6 +1,34 @@
++using Ryujinx.Horizon.Results;
++using Ryujinx.Horizon.Sdk.Sf;
++using Ryujinx.Horizon.Sdk.Sf.Hipc;
++using System;
++
+ namespace Ryujinx.Horizon.Services.Ngc.Ngct.Ipc
+ {
+     partial class Service : Sdk.Ngc.T.Detail.IService
+     {
++        private const int MaxTextLength = 1024;
++
++        [CmifCommand(0)]
++        // Match(buffer<string, 9>) -> b8
++        public Result Match(out bool isMatch, [Buffer(HipcBufferFlags.In | HipcBufferFlags.Pointer)] ReadOnlySpan<byte> text)
++        {
++            // NOTE: The console looks the text up in a table of words. We don't want to hide any.
++            isMatch = text.Length > MaxTextLength;
++
++            return Result.Success;
++        }
++
++        [CmifCommand(1)]
++        // Filter(buffer<string, 9>) -> buffer<filtered_string, 10>
++        public Result Filter([Buffer(HipcBufferFlags.In | HipcBufferFlags.Pointer)] ReadOnlySpan<byte> text, [Buffer(HipcBufferFlags.Out | HipcBufferFlags.Pointer)] Span<byte> filteredText)
++        {
++            int length = Math.Min(text.Length, filteredText.Length);
++
++            text[..length].CopyTo(filteredText);
++            filteredText[length..].Clear();
++
++            return Result.Success;
++        }
      }
  }
 diff --git a/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs b/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs
@@ -1537,6 +2056,27 @@ index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..e396cdd276074a5f9eba25b4fb3a17b4
              }
          }
  
+diff --git a/src/Ryujinx.Horizon/Services/Ptm/Psm/PsmIpcServer.cs b/src/Ryujinx.Horizon/Services/Ptm/Psm/PsmIpcServer.cs
+index 9fcd88574a8626753861510906c073e22368b204..83c9cefff9ed427a27a96b5c446f4de2b3a748d5 100644
+--- a/src/Ryujinx.Horizon/Services/Ptm/Psm/PsmIpcServer.cs
++++ b/src/Ryujinx.Horizon/Services/Ptm/Psm/PsmIpcServer.cs
+@@ -1,6 +1,6 @@
+ using Ryujinx.Horizon.Sdk.Sf.Hipc;
+ using Ryujinx.Horizon.Sdk.Sm.Types;
+-using Ryujinx.Horizon.Services.Ptm.Ts.Ipc;
++using Ryujinx.Horizon.Services.Ptm.Psm.Ipc;
+ 
+ namespace Ryujinx.Horizon.Services.Ptm.Psm
+ {
+@@ -23,7 +23,7 @@ namespace Ryujinx.Horizon.Services.Ptm.Psm
+             
+             _serverManager = new ServerManager(Allocator, Sm, MaxPortsCount, _managerOptions, MaxSessionsCount);
+ 
+-            _serverManager.RegisterObjectForServer(new TsManager(), ServiceName.Encode("psm"), MaxSessionsCount);
++            _serverManager.RegisterObjectForServer(new PsmServer(), ServiceName.Encode("psm"), MaxSessionsCount);
+         }
+ 
+         protected override void ServiceRequests()
 diff --git a/src/Ryujinx.Horizon/Services/ServiceTable.cs b/src/Ryujinx.Horizon/Services/ServiceTable.cs
 index 5c864d7616b340b2d98a6717b6aba6c3c3f04008..1c15130c33bfad551bd6ecad757a3b12e32391dc 100644
 --- a/src/Ryujinx.Horizon/Services/ServiceTable.cs
@@ -1549,8 +2089,87 @@ index 5c864d7616b340b2d98a6717b6aba6c3c3f04008..1c15130c33bfad551bd6ecad757a3b12
              _kernelServicesReadyEvent.Reset();
              _bootServicesReadyEvent.Reset();
              _servicesReadyEvent.Reset();
+diff --git a/src/Ryujinx.Horizon/Services/Settings/Ipc/SystemSettingsServer.cs b/src/Ryujinx.Horizon/Services/Settings/Ipc/SystemSettingsServer.cs
+index 0b1931eec70e816ae1bd3b1c7ab1857c5bc3598f..580bc02c3dcff41924f73206f49942d4ab7e7e0d 100644
+--- a/src/Ryujinx.Horizon/Services/Settings/Ipc/SystemSettingsServer.cs
++++ b/src/Ryujinx.Horizon/Services/Settings/Ipc/SystemSettingsServer.cs
+@@ -223,7 +223,8 @@ namespace Ryujinx.Horizon.Services.Settings.Ipc
+         // GetSerialNumber() -> buffer<nn::settings::system::SerialNumber, 0x16>
+         public SettingsResult GetSerialNumber([Buffer(HipcBufferFlags.Out | HipcBufferFlags.MapAlias | HipcBufferFlags.FixedSize, 0x18)] out SerialNumber serialNumber)
+         {
+-            serialNumber = MemoryMarshal.Read<SerialNumber>(Encoding.ASCII.GetBytes("RYU00000000000"));
++            serialNumber = default;
++            "RYU00000000000"u8.CopyTo(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref serialNumber, 1)));
+ 
+             return SettingsResult.Success;
+         }
+diff --git a/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs b/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs
+index 6aea8e62ff240169383d7a798a5a48ae6c54d18a..4ee3b5456e80e1d7d613c9c7bfb740171a5dbf28 100644
+--- a/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs
++++ b/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs
+@@ -1,3 +1,5 @@
++using Ryujinx.Common.Logging;
++using Ryujinx.Horizon.Common;
+ using Ryujinx.Horizon.Kernel.SupervisorCall;
+ using Ryujinx.Horizon.Results;
+ using Ryujinx.Horizon.Sdk.OsTypes;
+@@ -34,6 +36,21 @@ namespace Ryujinx.Horizon.Services.Sm
+ 
+             if (serviceIndex < 0)
+             {
++                if (Device.Current.System.Config.IgnoreMissingServices)
++                {
++                    Logger.Warning?.Print(LogClass.Service, $"Missing service {name} ignored");
++
++                    // A session with nobody behind it, so that only the use of the service fails.
++                    result = Syscall.CreateSession(out int serverHandle, out handle, false, null);
++
++                    if (result.IsSuccess())
++                    {
++                        Syscall.CloseHandle(serverHandle);
++                    }
++
++                    return result;
++                }
++
+                 return (Result)CmifResult.RequestDeferredByUser;
+             }
+ 
+@@ -155,7 +172,7 @@ namespace Ryujinx.Horizon.Services.Sm
+             return Result.Success;
+         }
+ 
+-        private bool HasServiceInfo(ServiceName name)
++        public bool HasServiceInfo(ServiceName name)
+         {
+             return GetServiceInfo(name) != -1;
+         }
+diff --git a/src/Ryujinx.Horizon/Services/Sm/SmIpcServer.cs b/src/Ryujinx.Horizon/Services/Sm/SmIpcServer.cs
+index 3bd60ce40e1281d27566c3794abaf44a97f8fe49..5772c2509e651ef5296e27c00e5e54e8de9e7d1c 100644
+--- a/src/Ryujinx.Horizon/Services/Sm/SmIpcServer.cs
++++ b/src/Ryujinx.Horizon/Services/Sm/SmIpcServer.cs
+@@ -21,6 +21,10 @@ namespace Ryujinx.Horizon.Services.Sm
+ 
+         private readonly ServiceManager _serviceManager = new();
+ 
++        private static SmIpcServer _current;
++
++        internal static bool IsServiceRegistered(ServiceName name) => _current._serviceManager.HasServiceInfo(name);
++
+         private void Initialize()
+         {
+             Horizon.CurrentThread.HostThread.Name = "{Sm SmServer}";
+@@ -41,7 +45,7 @@ namespace Ryujinx.Horizon.Services.Sm
+ 
+         internal static SmIpcServer Create(AutoResetEvent readyEvent, AutoResetEvent disposeEvent)
+         {
+-            SmIpcServer server = new();
++            SmIpcServer server = _current = new();
+ 
+             KThread thread = new();
+ 
 diff --git a/src/Ryujinx.Horizon/Services/Sockets/Bsd/Ipc/Client.cs b/src/Ryujinx.Horizon/Services/Sockets/Bsd/Ipc/Client.cs
-index 91a5efb9f77862dd67436ed272684f89b718abb4..4f83ae7277dc6f37c7712b847600924e011af8d3 100644
+index 91a5efb9f77862dd67436ed272684f89b718abb4..4c80cdbd43c09f3cff8e62acb0b32157d013155c 100644
 --- a/src/Ryujinx.Horizon/Services/Sockets/Bsd/Ipc/Client.cs
 +++ b/src/Ryujinx.Horizon/Services/Sockets/Bsd/Ipc/Client.cs
 @@ -437,6 +437,7 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
@@ -1598,6 +2217,51 @@ index 91a5efb9f77862dd67436ed272684f89b718abb4..4f83ae7277dc6f37c7712b847600924e
              }
              else if (timeout == -1)
              {
+@@ -541,11 +552,6 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
+             if (socket != null)
+             {
+                 bsdErrno = socket.Receive(out result, message, socketFlags);
+-
+-                if (bsdErrno == LinuxError.SUCCESS)
+-                {
+-                    bsdErrno = SetResultErrno(socket, result);
+-                }
+             }
+ 
+             return ConfirmBsdResult(ref result, bsdErrno);
+@@ -573,8 +579,6 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
+ 
+                 if (bsdErrno == LinuxError.SUCCESS)
+                 {
+-                    bsdErrno = SetResultErrno(socket, result);
+-
+                     if (sockAddr.Length > 0)
+                     {
+                         sockAddr[0] = BsdSockAddr.FromIPEndPoint(endPoint);
+@@ -606,11 +610,6 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
+             if (socket != null)
+             {
+                 bsdErrno = socket.Send(out result, message, socketFlags);
+-
+-                if (bsdErrno == LinuxError.SUCCESS)
+-                {
+-                    bsdErrno = SetResultErrno(socket, result);
+-                }
+             }
+ 
+             return ConfirmBsdResult(ref result, bsdErrno);
+@@ -635,11 +634,6 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
+                 IPEndPoint endPoint = sockAddr[0].ToIPEndPoint();
+ 
+                 bsdErrno = socket.SendTo(out result, message, message.Length, socketFlags, endPoint);
+-
+-                if (bsdErrno == LinuxError.SUCCESS)
+-                {
+-                    bsdErrno = SetResultErrno(socket, result);
+-                }
+             }
+ 
+             return ConfirmBsdResult(ref result, bsdErrno);
 diff --git a/src/Ryujinx.Input.Native/NativeGamepad.cs b/src/Ryujinx.Input.Native/NativeGamepad.cs
 index 8d052482bd225f5ef3ea89aafcecc470a0ddcbca..9c0bc74511af3d45483101f55b430b18e59605ef 100644
 --- a/src/Ryujinx.Input.Native/NativeGamepad.cs

@@ -72,6 +72,9 @@ ExpectLayout(Ldn, 203, 0x00, 0x44, 0x64, 0x98);
 ExpectLayout(Ldn, 302, 0x00, 0x44, 0x74, 0x78);
 ExpectLayout(Ldn, 303, 0x00, 0x44, 0x64, 0x94, 0x98, 0xA0);
 ExpectLayout(Bsd, 29, 0x00, 0x04, 0x08, 0x0C, 0x10);
+// The process ID travels beside the arguments, not among them.
+ExpectLayout("Ryujinx.Horizon.Services.Nfc.Ipc.Nfc.User", 0, 0x00, 0x08);
+ExpectLayout("Ryujinx.Horizon.Services.Nfc.Ipc.Mifare.User", 0, 0x00, 0x08);
 
 // A start that fails half-way must leave nothing behind that stops the next one.
 for (int i = 0; i < 3; i++)
@@ -111,6 +114,14 @@ for (int session = 1; session <= Settled + Rapid; session++)
         device.TogglePauseEmulation(true);
         device.TogglePauseEmulation(false);
     });
+
+    // A stand-in that uses services once found to end the app or to answer wrongly.
+    using var served = new ManualResetEventSlim();
+    if (session <= Settled)
+    {
+        StartGame(device, sm => { UseServices(device, sm); served.Set(); });
+        Expect(served.Wait(15000), "stand-in game finished with the services");
+    }
 
     // Two stand-ins for a game that is closed while the engine is waiting on its behalf: for a free frame
     // buffer, and for network data that never comes.
@@ -165,7 +176,7 @@ for (int session = 1; session <= Settled + Rapid; session++)
     Console.WriteLine($"session {session}: start {started} ms, {threads} threads, {memory} MB private; stop {stopped} ms, {left} threads and {Process.GetCurrentProcess().PrivateMemorySize64 >> 20} MB left");
     Expect(left <= baseline + 6, "no threads kept from closed sessions");
 }
-Console.WriteLine($"PASS engine lifecycle: 3 failed starts unwound; {Settled} settled and {Rapid} back-to-back sessions in one process; controllers, dock and pause driven from an app thread; each closed during a frame wait, a network wait and a stream of requests.");
+Console.WriteLine($"PASS engine lifecycle: 3 failed starts unwound; {Settled} settled and {Rapid} back-to-back sessions in one process; controllers, dock and pause driven from an app thread; each closed during a frame wait, a network wait and a stream of requests; repaired services answered.");
 try { Directory.Delete(data, true); } catch (IOException) { }
 Environment.Exit(0);
 
@@ -190,6 +201,133 @@ static void StartGame(Switch device, Action<SmApi> body)
     }).AbortOnFailure();
     device.System.Processes.TryAdd(game.Pid, game);
     game.Start(44, 0x1000).AbortOnFailure();
+}
+
+static void UseServices(Switch device, SmApi sm)
+{
+    const HipcBufferFlags In = HipcBufferFlags.In, Out = HipcBufferFlags.Out, Pointer = HipcBufferFlags.Pointer, Map = HipcBufferFlags.MapAlias, Auto = HipcBufferFlags.AutoSelect;
+    KProcess self = Ryujinx.Horizon.Horizon.GetCurrentProcess();
+    ulong memory = new Ryujinx.Horizon.Common.HeapAllocator().Allocate(0x1000, 0x1000);
+    int Open(string name)
+    {
+        sm.GetServiceHandle(out int handle, ServiceName.Encode(name)).AbortOnFailure();
+        return handle;
+    }
+    CmifResponse Call(string what, int handle, uint command, int[] arguments, bool pid = false, HipcBufferFlags[] flags = null, PointerAndSize[] buffers = null)
+    {
+        Result result = ServiceUtil.SendRequest(out CmifResponse response, handle, command, pid, System.Runtime.InteropServices.MemoryMarshal.AsBytes<int>(arguments), flags ?? [], buffers ?? []);
+        Expect(result == Result.Success, $"{what}: {result}");
+        return response;
+    }
+    static int Word(CmifResponse response, int index = 0) => BitConverter.ToInt32(response.Data[(index * 4)..]);
+
+    Expect(Word(Call("battery level", Open("psm"), 0, [])) == 100, "battery level answered");
+    Expect(Word(Call("first year of the clock", Open("time:u"), 102, [])) == 2019, "first year of the clock answered");
+    Call("serial number", Open("set:sys"), 68, [], flags: [Out | Map | HipcBufferFlags.FixedSize], buffers: [new(memory, 0x18)]);
+    Expect(self.CpuMemory.GetSpan(memory, 14).SequenceEqual("RYU00000000000"u8), "serial number written");
+
+    int words = Open("ngct:u");
+    self.CpuMemory.Write(memory, "some name\0"u8);
+    Expect((Word(Call("text check", words, 0, [], flags: [In | Pointer], buffers: [new(memory, 10)])) & 1) == 0, "text accepted");
+    Call("text filter", words, 1, [], flags: [In | Pointer, Out | Pointer], buffers: [new(memory, 10), new(memory + 0x100, 0x20)]);
+    Expect(self.CpuMemory.GetSpan(memory + 0x100, 10).SequenceEqual("some name\0"u8), "text returned unchanged");
+
+    foreach (string name in (string[])["nfc:user", "nfc:mf:u"])
+    {
+        int reader = Call(name, Open(name), 0, []).MoveHandles[0];
+        Call(name + " start", reader, 0, new int[4], pid: true, flags: [In | Map], buffers: [new(memory, 0x20)]);
+    }
+
+    // The second connection must not find the first one's object, which was disposed when it closed.
+    for (int i = 0; i < 3; i++)
+    {
+        int delivery = Open("bcat:u");
+        ServiceUtil.SendRequest(out _, delivery, 2, false, new byte[8]);
+        Syscall.CloseHandle(delivery);
+        Syscall.SleepThread(20_000_000);
+    }
+
+    // With missing services ignored, unknown names and unknown commands of a domain must still be answered.
+    device.System.Config.IgnoreMissingServices = true;
+    Syscall.CloseHandle(Open("nothere"));
+    int clock = Open("time:u");
+    Expect(Control(clock, 0, out CmifResponse converted) == Result.Success, "session turned into a domain");
+    int objectId = Word(converted);
+    Expect(Request(clock, new CmifRequestFormat { ObjectId = objectId, RequestId = 9999 }, null, false, true, out _) == Result.Success, "unknown command of a domain ignored");
+    device.System.Config.IgnoreMissingServices = false;
+
+    // Two threads waiting on clones of one network session must each get their own answer.
+    int sockets = Open("bsd:u");
+    Send(sockets, 0, new int[16], sendPid: true, copyHandle: KHandleTable.SelfProcessHandle);
+    int first = Word(Call("event 1", sockets, 31, new int[4])), second = Word(Call("event 2", sockets, 31, new int[4]));
+    Expect(first != second, "two descriptors");
+    Expect(Control(sockets, 2, out CmifResponse cloned) == Result.Success, "network session cloned");
+    int clone = cloned.MoveHandles[0];
+    self.CpuMemory.Write(memory + 0x200, 1L << 32 | (uint)first);
+    self.CpuMemory.Write(memory + 0x300, 1L << 32 | (uint)second);
+    self.CpuMemory.Write(memory + 0x280, -1L);
+    using var other = new ManualResetEventSlim();
+    var thread = new KThread();
+    thread.Initialize(0, 0, 0, 44, self.DefaultCpuCore, self, ThreadType.User, () =>
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            Syscall.SleepThread(30_000_000);
+            Expect(Poll(clone, 0, memory + 0x300, memory + 0x380) == Result.Success, "short network wait");
+        }
+        other.Set();
+    }).AbortOnFailure();
+    thread.Run();
+    Expect(Poll(sockets, 400, memory + 0x200, memory + 0x280) == Result.Success, "long network wait");
+    Expect(other.Wait(5000), "short network waits finished");
+    Expect(self.CpuMemory.Read<int>(memory + 0x280) == first, $"long wait answered for descriptor {self.CpuMemory.Read<int>(memory + 0x280)}, not {first}");
+    Expect(self.CpuMemory.Read<int>(memory + 0x380) == second, "short wait answered for its own descriptor");
+
+    // A connection the other side has closed reads as finished, not as "try again".
+    var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    listener.Start();
+    int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    int tcp = Word(Call("socket", sockets, 2, [2, 1, 0]));
+    self.CpuMemory.Write(memory + 0x400, new byte[] { 16, 2, (byte)(port >> 8), (byte)port, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 });
+    CmifResponse connected = Call("connect", sockets, 14, [tcp], flags: [In | Auto], buffers: [new(memory + 0x400, 16)]);
+    Expect(Word(connected) == 0 && Word(connected, 1) == 0, $"connected, error {Word(connected, 1)}");
+    listener.AcceptSocket().Close();
+    listener.Stop();
+    Call("non-blocking", sockets, 20, [tcp, 4, 0x800]);
+    Syscall.SleepThread(100_000_000);
+    CmifResponse read = Call("read", sockets, 8, [tcp, 0], flags: [Out | Auto], buffers: [new(memory + 0x500, 0x100)]);
+    Expect(Word(read) == 0 && Word(read, 1) == 0, $"closed connection read as {Word(read)}, error {Word(read, 1)}");
+}
+
+// Poll one descriptor with small buffers, which travel through the server's own buffer.
+static Result Poll(int session, int timeout, ulong input, ulong output) => Request(session,
+    new CmifRequestFormat { RequestId = 6, DataSize = 8, InAutoBuffersCount = 1, OutAutoBuffersCount = 1, ServerPointerSize = 0x1000 },
+    [1, timeout], false, false, out _, new PointerAndSize(input, 8), new PointerAndSize(output, 8));
+
+// A request about the session itself, such as making a clone.
+static Result Control(int session, uint command, out CmifResponse response) => Request(session, new CmifRequestFormat { RequestId = command }, null, true, false, out response);
+
+static Result Request(int session, CmifRequestFormat format, int[] arguments, bool control, bool domain, out CmifResponse response, PointerAndSize input = default, PointerAndSize output = default)
+{
+    ulong tls = Ryujinx.Horizon.Horizon.CurrentThread.ThreadContext.TlsAddress;
+    IVirtualMemoryManager memory = Ryujinx.Horizon.Horizon.GetCurrentProcess().CpuMemory;
+    using (WritableRegion region = memory.GetWritableRegion(tls, 0x100))
+    {
+        CmifRequest request = CmifMessage.CreateRequest(region.Memory.Span, format);
+        if (control) region.Memory.Span[0] = 5;
+        System.Runtime.InteropServices.MemoryMarshal.AsBytes<int>(arguments ?? []).CopyTo(request.Data);
+        if (input.Size != 0)
+        {
+            request.Hipc.SendStatics[0] = new HipcStaticDescriptor(input.Address, (ushort)input.Size, 0);
+            request.Hipc.SendBuffers[0] = new HipcBufferDescriptor(0, 0, HipcBufferMode.Normal);
+            request.Hipc.ReceiveList[0] = new HipcReceiveListEntry(output.Address, output.Size);
+            request.Hipc.ReceiveBuffers[0] = new HipcBufferDescriptor(0, 0, HipcBufferMode.Normal);
+            request.OutPointerSizes[0] = (ushort)output.Size;
+        }
+    }
+    response = default;
+    Result result = Syscall.SendSyncRequest(session);
+    return result.IsFailure() ? result : CmifMessage.ParseResponse(out response, memory.GetWritableRegion(tls, 0x100).Memory.Span, domain, 0);
 }
 
 // One request to a service, as a game sends it.
