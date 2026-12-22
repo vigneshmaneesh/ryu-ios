@@ -1391,7 +1391,9 @@ struct ConsoleSettingsView: View {
                           detail: "This app's own release number. The build number goes up with every new IPA."))
         rows.append(.info("about.ryubing", "Ryubing Core", value: "\(RyuBuildInfo.ryubingVersion) \u{00B7} \(RyuBuildInfo.ryubingCommit)",
                           symbol: "cpu",
-                          detail: "The emulator engine this build is made from, plus " + RyuBuildInfo.ryubingBackports + "."))
+                          detail: RyuBuildInfo.ryubingBackports.isEmpty
+                            ? "The emulator engine this build is made from."
+                            : "The emulator engine this build is made from, plus " + RyuBuildInfo.ryubingBackports + "."))
         rows.append(.info("about.melonx", "MeloNX Base", value: "\(RyuBuildInfo.melonxVersion) \u{00B7} \(RyuBuildInfo.melonxCommit)",
                           symbol: "app.badge",
                           detail: "The MeloNX app this build's interface is based on."))

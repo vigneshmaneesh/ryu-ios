@@ -2,6 +2,7 @@ using ARMeilleure.Common;
 using ARMeilleure.Memory;
 using Ryujinx.Cpu;
 using Ryujinx.HLE;
+using Ryujinx.Horizon.Common;
 using Ryujinx.Common;
 using Ryujinx.Common.Configuration;
 using Ryujinx.Memory;

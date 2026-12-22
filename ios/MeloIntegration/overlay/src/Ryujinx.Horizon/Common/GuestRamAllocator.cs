@@ -2,7 +2,7 @@ using Ryujinx.Common.Configuration;
 using Ryujinx.Memory;
 using System;
 
-namespace Ryujinx.HLE;
+namespace Ryujinx.Horizon.Common;
 
 public static class GuestRamAllocator
 {

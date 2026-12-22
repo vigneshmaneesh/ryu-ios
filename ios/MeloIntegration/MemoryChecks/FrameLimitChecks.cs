@@ -2,13 +2,14 @@ using System;
 using System.Diagnostics;
 using System.Reflection;
 using Ryujinx.HLE;
+using Ryujinx.Horizon.Common;
 
 static class FrameLimitChecks
 {
     public static void Run()
     {
         var composer = typeof(PerformanceStatistics).Assembly.GetType(
-            "Ryujinx.HLE.HOS.Services.SurfaceFlinger.SurfaceFlinger", throwOnError: true)!;
+            "Ryujinx.Horizon.Services.NvnFlinger.SurfaceFlinger", throwOnError: true)!;
         const BindingFlags staticFlags = BindingFlags.Static | BindingFlags.NonPublic;
         var intervalFor = composer.GetMethod("GetFrameInterval", staticFlags)!;
         var remainderFor = composer.GetMethod("GetTimingRemainder", staticFlags)!;
@@ -29,7 +30,7 @@ static class FrameLimitChecks
         }
 
         const BindingFlags instanceFlags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var statistics = new PerformanceStatistics(null);
+        var statistics = new PerformanceStatistics();
         using var timer = (System.Timers.Timer)typeof(PerformanceStatistics)
             .GetField("_resetTimer", instanceFlags)!.GetValue(statistics)!;
         timer.Stop();

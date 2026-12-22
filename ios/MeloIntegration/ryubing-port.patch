@@ -1,0 +1,1978 @@
+diff --git a/src/Ryujinx.Cpu/LightningJit/Translator.cs b/src/Ryujinx.Cpu/LightningJit/Translator.cs
+index f32d47d6e1f4813afd7af0e75c97033588f63d26..6b5f37ca6647d55a55f077196d5488cd6d2dcff4 100644
+--- a/src/Ryujinx.Cpu/LightningJit/Translator.cs
++++ b/src/Ryujinx.Cpu/LightningJit/Translator.cs
+@@ -14,6 +14,38 @@ using System.Threading;
+ 
+ namespace Ryujinx.Cpu.LightningJit
+ {
++    public class DualMappedMemory
++    {
++        private static bool _initialized;
++
++        public static bool InitMemoryCache()
++        {
++            if (!MemoryBlock.DualMappedEnabled())
++            {
++                return true;
++            }
++
++            if (_initialized)
++            {
++                return true;
++            }
++
++            try
++            {
++                DualMappedNoWxCache.InitMemoryCache();
++                NativeSignalHandler.InitializeSignalHandler();
++
++                _initialized = true;
++
++                return true;
++            }
++            catch
++            {
++                return _initialized;
++            }
++        }
++    }
++
+     public class Translator : IDisposable
+     {
+         [ThreadStatic] 
+@@ -60,8 +92,7 @@ namespace Ryujinx.Cpu.LightningJit
+ 
+             Functions = new TranslatorCache<TranslatedFunction>();
+             FunctionTable = functionTable;
+-            
+-            Stubs = new TranslatorStubs(_jitCache, FunctionTable, _noWxCache);
++            Stubs = _dualMappedNoWxCache == null ? new TranslatorStubs(_jitCache, FunctionTable, _noWxCache) : new TranslatorStubs(_jitCache, FunctionTable, _dualMappedNoWxCache);
+ 
+             FunctionTable.Fill = (ulong)Stubs.SlowDispatchStub;
+ 
+diff --git a/src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs b/src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs
+index c31cf999a679fedea8fe0ab18ff626fff2a1bfe6..d30e8ad8fa7c663bbf831e44f1d05edf202f1f02 100644
+--- a/src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs
++++ b/src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs
+@@ -105,10 +105,11 @@ namespace Ryujinx.Cpu.LightningJit
+         /// <param name="functionTable">Function table used to store pointers to the functions that the guest code will call</param>
+         /// <param name="noWxCache">Cache used on platforms that enforce W^X, otherwise should be null</param>
+         /// <exception cref="ArgumentNullException"><paramref name="translator"/> is null</exception>
+-        public TranslatorStubs(IAddressTable<ulong> functionTable, DualMappedNoWxCache dualMappedNoWxCache)
++        public TranslatorStubs(JitCache jitCache, IAddressTable<ulong> functionTable, DualMappedNoWxCache dualMappedNoWxCache)
+         {
+             ArgumentNullException.ThrowIfNull(functionTable);
+ 
++            _jitCache = jitCache;
+             _functionTable = functionTable;
+             _dualMappedNoWxCache = dualMappedNoWxCache;
+             _getFunctionAddressRef = NativeInterface.GetFunctionAddress;
+@@ -135,7 +136,7 @@ namespace Ryujinx.Cpu.LightningJit
+         {
+             if (!_disposed)
+             {
+-                if (_noWxCache == null || _dualMappedNoWxCache == null)
++                if (_noWxCache == null && _dualMappedNoWxCache == null)
+                 {
+                     if (_dispatchStub.IsValueCreated)
+                     {
+diff --git a/src/Ryujinx.Cpu/TickSource.cs b/src/Ryujinx.Cpu/TickSource.cs
+index 05069ef961503eaf999cdcf219dcf62de101aba5..81dbf4da1c6afadddb7e8597f5fcf18560fe8114 100644
+--- a/src/Ryujinx.Cpu/TickSource.cs
++++ b/src/Ryujinx.Cpu/TickSource.cs
+@@ -7,6 +7,19 @@ namespace Ryujinx.Cpu
+ {
+     public static class TickSource
+     {
++        /// <summary>
++        /// Immutable base point, swapped as a whole so readers never mix values from two scalars.
++        /// </summary>
++        private sealed class TickSnapshot(long hostTicks, long elapsedTicks, long tickScalar)
++        {
++            public long TickScalar { get; } = tickScalar;
++
++            public long GetElapsedTicks(long currentHostTicks)
++            {
++                return elapsedTicks + (currentHostTicks - hostTicks) * TickScalar / RealityTickScalar;
++            }
++        }
++
+         public const long RealityTickScalar = 100;
+ 
+         /// <summary>
+@@ -17,20 +30,28 @@ namespace Ryujinx.Cpu
+         public static readonly TickCounter Counter;
+ 
+         private static readonly Stopwatch _tickCounter;
+-
+         private static readonly double _hostTickFreq;
++        private static readonly Lock _tickScalarLock = new();
++        private static TickSnapshot _snapshot;
+ 
+         /// <summary>
+         /// Current counter value.
+         /// </summary>
+         public static ulong Count => (ulong)(ElapsedSeconds * Frequency);
+-        
++
+         /// <summary>
+-        /// Clock tick scalar, in percent points (100 = 1.0).
++        /// Clock tick scalar, in percent points (100 = 1.0). Time already elapsed keeps its old scale.
+         /// </summary>
+-        public static long TickScalar { get; set; }
++        public static long TickScalar
++        {
++            get => Volatile.Read(ref _snapshot).TickScalar;
++            set
++            {
++                lock (_tickScalarLock)
++                {
++                    long hostTicks = _tickCounter.ElapsedTicks;
+ 
+-                    Volatile.Write(ref _snapshot, new TickSnapshot(hostTicks, snapshot.GetElapsedTicks(hostTicks), value));
++                    Volatile.Write(ref _snapshot, new TickSnapshot(hostTicks, _snapshot.GetElapsedTicks(hostTicks), value));
+                 }
+             }
+         }
+@@ -38,18 +59,9 @@ namespace Ryujinx.Cpu
+         /// <summary>
+         /// Time elapsed since the counter was created.
+         /// </summary>
+-        private static long ElapsedTicks
+-        {
+-            get
+-            {
+-                TickSnapshot snapshot = Volatile.Read(ref _snapshot);
+-
+-                return snapshot.GetElapsedTicks(_tickCounter.ElapsedTicks);
+-            }
+-        }
++        private static long ElapsedTicks => Volatile.Read(ref _snapshot).GetElapsedTicks(_tickCounter.ElapsedTicks);
+ 
+         /// <inheritdoc/>
+-
+         public static TimeSpan ElapsedTime => Stopwatch.GetElapsedTime(0, ElapsedTicks);
+ 
+         /// <inheritdoc/>
+@@ -58,10 +70,9 @@ namespace Ryujinx.Cpu
+         static TickSource()
+         {
+             Counter = new TickCounter();
+-            
+-            TickScalar = RealityTickScalar;
++
+             _hostTickFreq = 1.0 / Stopwatch.Frequency;
+-            _snapshot = new TickSnapshot(0, 0, ITickSource.RealityTickScalar);
++            _snapshot = new TickSnapshot(0, 0, RealityTickScalar);
+ 
+             _tickCounter = new Stopwatch();
+             _tickCounter.Start();
+diff --git a/src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs b/src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs
+index f5495b70b3b7409bf4aeb26519de182c282c4382..6f90bc43b3a418e5fc4758f9320a944dbfc114d7 100644
+--- a/src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs
++++ b/src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs
+@@ -563,127 +563,77 @@ namespace Ryujinx.Graphics.Gpu.Engine.Dma
+         }
+ 
+         /// <summary>
+-        /// Tries to perform a const to buffer copy.
++        /// Tries to perform a constant fill when every written component uses the same remap constant.
+         /// </summary>
++        /// <remarks>
++        /// Backport of Ryubing #221 with two corrections: the fill covers the whole destination element
++        /// (components * component size bytes per element, matching the multiline path's dstBpp), and the
++        /// 32-bit fill word is only used when it reproduces the per-component constant, the byte count
++        /// is a whole number of words and (for 1- and 2-byte components) the destination is word aligned.
++        /// Other layouts fall back to the existing buffer copy path.
++        /// </remarks>
+         /// <param name="dstGpuVa">Destination buffer address</param>
+-        /// <param name="size">Destination buffer size</param>
++        /// <param name="size">Number of elements to write</param>
++        /// <returns>True if the fill was performed</returns>
+         private bool TryConstRemapCopy(ulong dstGpuVa, ulong size)
+         {
+-            MemoryManager memoryManager = _channel.MemoryManager;
++            ref DmaClassState state = ref _state.State;
++
++            SetRemapComponentsDst dst = state.SetRemapComponentsDstX;
+ 
+-            switch (_state.State)
++            if (dst != SetRemapComponentsDst.ConstA && dst != SetRemapComponentsDst.ConstB)
+             {
+-                case
+-                {
+-                    SetRemapComponentsNumDstComponents: SetRemapComponentsNumComponents.One,
+-                    SetRemapComponentsDstX: SetRemapComponentsDst.ConstA
+-                }:
+-                    memoryManager.Physical.BufferCache.ClearBuffer(
+-                        memoryManager,
+-                        dstGpuVa,
+-                        size * ((uint)(_state.State.SetRemapComponentsComponentSize) + 1),
+-                        _state.State.SetRemapConstA);
++                return false;
++            }
+ 
+-                    return true;
+-                case
+-                {
+-                    SetRemapComponentsNumDstComponents: SetRemapComponentsNumComponents.One,
+-                    SetRemapComponentsDstX: SetRemapComponentsDst.ConstB
+-                }:
+-                    memoryManager.Physical.BufferCache.ClearBuffer(
+-                        memoryManager,
+-                        dstGpuVa,
+-                        size * ((uint)(_state.State.SetRemapComponentsComponentSize) + 1),
+-                        _state.State.SetRemapConstB);
++            int components = (int)state.SetRemapComponentsNumDstComponents + 1;
+ 
+-                    return true;
+-                case
+-                {
+-                    SetRemapComponentsNumDstComponents: SetRemapComponentsNumComponents.Two,
+-                    SetRemapComponentsDstX: SetRemapComponentsDst.ConstA,
+-                    SetRemapComponentsDstY: SetRemapComponentsDst.ConstA
+-                }:
+-                    memoryManager.Physical.BufferCache.ClearBuffer(
+-                        memoryManager,
+-                        dstGpuVa,
+-                        size * ((uint)(_state.State.SetRemapComponentsComponentSize) + 1),
+-                        _state.State.SetRemapConstA);
++            if ((components >= 2 && state.SetRemapComponentsDstY != dst) ||
++                (components >= 3 && state.SetRemapComponentsDstZ != dst) ||
++                (components >= 4 && state.SetRemapComponentsDstW != dst))
++            {
++                return false;
++            }
+ 
+-                    return true;
+-                case
+-                {
+-                    SetRemapComponentsNumDstComponents: SetRemapComponentsNumComponents.Two,
+-                    SetRemapComponentsDstX: SetRemapComponentsDst.ConstB,
+-                    SetRemapComponentsDstY: SetRemapComponentsDst.ConstB
+-                }:
+-                    memoryManager.Physical.BufferCache.ClearBuffer(
+-                        memoryManager,
+-                        dstGpuVa,
+-                        size * ((uint)(_state.State.SetRemapComponentsComponentSize) + 1),
+-                        _state.State.SetRemapConstB);
++            uint value = dst == SetRemapComponentsDst.ConstA ? state.SetRemapConstA : state.SetRemapConstB;
++            int componentSize = (int)state.SetRemapComponentsComponentSize + 1;
+ 
+-                    return true;
+-                case
+-                {
+-                    SetRemapComponentsNumDstComponents: SetRemapComponentsNumComponents.Three,
+-                    SetRemapComponentsDstX: SetRemapComponentsDst.ConstA,
+-                    SetRemapComponentsDstY: SetRemapComponentsDst.ConstA,
+-                    SetRemapComponentsDstZ: SetRemapComponentsDst.ConstA
+-                }:
+-                    memoryManager.Physical.BufferCache.ClearBuffer(
+-                        memoryManager,
+-                        dstGpuVa,
+-                        size * ((uint)(_state.State.SetRemapComponentsComponentSize) + 1),
+-                        _state.State.SetRemapConstA);
++            uint pattern;
+ 
+-                    return true;
+-                case
+-                {
+-                    SetRemapComponentsNumDstComponents: SetRemapComponentsNumComponents.Three,
+-                    SetRemapComponentsDstX: SetRemapComponentsDst.ConstB,
+-                    SetRemapComponentsDstY: SetRemapComponentsDst.ConstB,
+-                    SetRemapComponentsDstZ: SetRemapComponentsDst.ConstB
+-                }:
+-                    memoryManager.Physical.BufferCache.ClearBuffer(
+-                        memoryManager,
+-                        dstGpuVa,
+-                        size * ((uint)(_state.State.SetRemapComponentsComponentSize) + 1),
+-                        _state.State.SetRemapConstB);
++            switch (componentSize)
++            {
++                case 1:
++                    pattern = (value & 0xFFu) * 0x01010101u;
++                    break;
++                case 2:
++                    pattern = (value & 0xFFFFu) * 0x00010001u;
++                    break;
++                case 4:
++                    pattern = value;
++                    break;
++                default:
++                    return false; // 3-byte components cannot be expressed as a repeating 32-bit word.
++            }
+ 
+-                    return true;
+-                case
+-                {
+-                    SetRemapComponentsNumDstComponents: SetRemapComponentsNumComponents.Four,
+-                    SetRemapComponentsDstX: SetRemapComponentsDst.ConstA,
+-                    SetRemapComponentsDstY: SetRemapComponentsDst.ConstA,
+-                    SetRemapComponentsDstZ: SetRemapComponentsDst.ConstA,
+-                    SetRemapComponentsDstW: SetRemapComponentsDst.ConstA
+-                }:
+-                    memoryManager.Physical.BufferCache.ClearBuffer(
+-                        memoryManager,
+-                        dstGpuVa,
+-                        size * ((uint)(_state.State.SetRemapComponentsComponentSize) + 1),
+-                        _state.State.SetRemapConstA);
++            ulong byteCount = size * (ulong)(components * componentSize);
+ 
+-                    return true;
+-                case
+-                {
+-                    SetRemapComponentsNumDstComponents: SetRemapComponentsNumComponents.Four,
+-                    SetRemapComponentsDstX: SetRemapComponentsDst.ConstB,
+-                    SetRemapComponentsDstY: SetRemapComponentsDst.ConstB,
+-                    SetRemapComponentsDstZ: SetRemapComponentsDst.ConstB,
+-                    SetRemapComponentsDstW: SetRemapComponentsDst.ConstB
+-                }:
+-                    memoryManager.Physical.BufferCache.ClearBuffer(
+-                        memoryManager,
+-                        dstGpuVa,
+-                        size * ((uint)(_state.State.SetRemapComponentsComponentSize) + 1),
+-                        _state.State.SetRemapConstB);
++            if (byteCount == 0 || (byteCount & 3) != 0)
++            {
++                return false;
++            }
+ 
+-                    return true;
++            // Host buffer fills need a 4-byte aligned destination. 4-byte components keep the
++            // pinned fast path's behaviour; narrower ones may legally start mid-word.
++            if (componentSize < 4 && (dstGpuVa & 3) != 0)
++            {
++                return false;
+             }
+ 
+-            return false;
++            MemoryManager memoryManager = _channel.MemoryManager;
++
++            memoryManager.Physical.BufferCache.ClearBuffer(memoryManager, dstGpuVa, byteCount, pattern);
++
++            return true;
+         }
+ 
+         /// <summary>
+diff --git a/src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs b/src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs
+index 3c5d5a6b15736d47db986caeee020be1b77f52f4..4238363a9369b4b8239f0ecb81b85339cead4e47 100644
+--- a/src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs
++++ b/src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs
+@@ -54,6 +54,11 @@ namespace Ryujinx.Graphics.Gpu.Image
+         private ulong MaxTextureSizeCapacity = 2 * GiB;
+         private const ulong MinTextureSizeCapacity = 512 * 1024 * 1024;
+         private const ulong DefaultTextureSizeCapacity = 1 * GiB;
++        private const ulong MinUnifiedTextureSizeCapacity = 256 * MiB;
++        private const ulong MaxUnifiedTextureSizeCapacity = 768 * MiB;
++        private const ulong TextureSizeCapacity6GiB = 4 * GiB;
++        private const ulong TextureSizeCapacity8GiB = 6 * GiB;
++        private const ulong TextureSizeCapacity12GiB = 12 * GiB;
+ 
+         private const float MemoryScaleFactor = 0.50f;
+         private const int UnifiedMemoryDivisor = 16;
+diff --git a/src/Ryujinx.HLE.Generators/UserServiceGenerator.cs b/src/Ryujinx.HLE.Generators/UserServiceGenerator.cs
+deleted file mode 100644
+index 7c2f71da2f2b03b19a3c1bf96aa485408e1211eb..0000000000000000000000000000000000000000
+--- a/src/Ryujinx.HLE.Generators/UserServiceGenerator.cs
++++ /dev/null
+@@ -1,119 +0,0 @@
+-using Microsoft.CodeAnalysis;
+-using Microsoft.CodeAnalysis.CSharp;
+-using Microsoft.CodeAnalysis.CSharp.Syntax;
+-using System;
+-using System.Collections.Generic;
+-using System.Linq;
+-
+-namespace Ryujinx.HLE.Generators
+-{
+-    [Generator]
+-    public sealed class UserServiceGenerator : IIncrementalGenerator
+-    {
+-        private sealed class ServiceData : IEquatable<ServiceData>
+-        {
+-            public string FullName { get; }
+-            public IReadOnlyList<(string ServiceName, string ParameterValue)> Instances { get; }
+-
+-            public ServiceData(
+-                string fullName,
+-                IReadOnlyList<(string ServiceName, string ParameterValue)> instances)
+-            {
+-                FullName = fullName ?? throw new ArgumentNullException(nameof(fullName));
+-                Instances = instances ?? throw new ArgumentNullException(nameof(instances));
+-            }
+-
+-            public override bool Equals(object obj)
+-                => obj is ServiceData other && Equals(other);
+-
+-            public bool Equals(ServiceData other)
+-            {
+-                if (other == null) return false;
+-
+-                return FullName == other.FullName
+-                    && Instances.SequenceEqual(other.Instances);
+-            }
+-
+-            public override int GetHashCode() => FullName.GetHashCode();
+-        }
+-
+-        
+-        public void Initialize(IncrementalGeneratorInitializationContext context)
+-        {
+-            IncrementalValuesProvider<ServiceData> pipeline =
+-                context.SyntaxProvider.ForAttributeWithMetadataName(
+-                "Ryujinx.HLE.HOS.Services.ServiceAttribute",
+-                predicate: (node, _) =>
+-                    node is ClassDeclarationSyntax decl &&
+-                    !decl.Modifiers.Any(SyntaxKind.AbstractKeyword) &&
+-                    !decl.Modifiers.Any(SyntaxKind.PrivateKeyword),
+-                transform: (ctx, _) =>
+-                {
+-                    var target = (INamedTypeSymbol)ctx.TargetSymbol;
+-
+-                    var instances = ctx.Attributes.Select(attr =>
+-                    {
+-                        string param = null;
+-
+-                        if (attr.ConstructorArguments.Length > 1 &&
+-                            !attr.ConstructorArguments[1].IsNull)
+-                        {
+-                            param = attr.ConstructorArguments[1].ToCSharpString();
+-                        }
+-
+-                        return ((string)attr.ConstructorArguments[0].Value, param);
+-                    }).ToList();
+-
+-                    return new ServiceData(
+-                        target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+-                        instances
+-                    );
+-                }
+-            );
+-
+-            
+-            context.RegisterSourceOutput(pipeline.Collect(),
+-                (ctx, data) =>
+-                {
+-                    var generator = new CodeGenerator();
+-                    
+-                    generator.AppendLine("#nullable enable");
+-                    generator.AppendLine("using System;");
+-                    generator.EnterScope("namespace Ryujinx.HLE.HOS.Services.Sm");
+-                    generator.EnterScope("partial class IUserInterface");
+-
+-                    generator.EnterScope("public IpcService? GetServiceInstance(string name, ServiceCtx context)");
+-                    
+-                    generator.EnterScope("return name switch");
+-
+-                    foreach (ServiceData serviceImpl in data)
+-                    {
+-                        foreach ((string ServiceName, string ParameterValue) instance in serviceImpl.Instances)
+-                        {
+-                            if (instance.ParameterValue == null)
+-                            {
+-                                generator.AppendLine($"\"{instance.ServiceName}\" => new {serviceImpl.FullName}(context),");
+-                            }
+-                            else
+-                            {
+-                                generator.AppendLine($"\"{instance.ServiceName}\" => new {serviceImpl.FullName}(context, {instance.ParameterValue}),");
+-                            }
+-                        }
+-                    }
+-                    
+-                    generator.AppendLine("_ => null,");
+-                    
+-                    generator.LeaveScope(";");
+-                    
+-                    generator.LeaveScope();
+-
+-                    generator.LeaveScope();
+-                    generator.LeaveScope();
+-                    
+-                    generator.AppendLine("#nullable disable");
+-                    
+-                    ctx.AddSource("IUserInterface.g.cs", generator.ToString());
+-                });
+-        }
+-    }
+-}
+diff --git a/src/Ryujinx.HLE/HOS/Applets/SoftwareKeyboard/SoftwareKeyboardApplet.cs b/src/Ryujinx.HLE/HOS/Applets/SoftwareKeyboard/SoftwareKeyboardApplet.cs
+index d759f7645de4ad72fb71b800224feef28addb1ef..7eaa3ef5ca19d5f56d9b8afb0cee9a6e5d265f87 100644
+--- a/src/Ryujinx.HLE/HOS/Applets/SoftwareKeyboard/SoftwareKeyboardApplet.cs
++++ b/src/Ryujinx.HLE/HOS/Applets/SoftwareKeyboard/SoftwareKeyboardApplet.cs
+@@ -102,7 +102,10 @@ namespace Ryujinx.HLE.HOS.Applets.SoftwareKeyboard
+                         _npads.NpadButtonDownEvent += HandleNpadButtonDownEvent;
+                         _npads.NpadButtonUpEvent += HandleNpadButtonUpEvent;
+ 
+-                        _keyboardRenderer = new SoftwareKeyboardRenderer(Switch.Current.UIHandler.HostUITheme);
++                        if (!OperatingSystem.IsIOS())
++                        {
++                            _keyboardRenderer = new SoftwareKeyboardRenderer(Switch.Current.UIHandler.HostUITheme);
++                        }
+                     }
+ 
+                     return Result.Success;
+diff --git a/src/Ryujinx.HLE/Loaders/Processes/Extensions/NcaExtensions.cs b/src/Ryujinx.HLE/Loaders/Processes/Extensions/NcaExtensions.cs
+index c1d9b9f791612ac42aa75f515fafdfc3afc3ee6a..3f1d89b39a027d649472e130e401bcdd82b924cb 100644
+--- a/src/Ryujinx.HLE/Loaders/Processes/Extensions/NcaExtensions.cs
++++ b/src/Ryujinx.HLE/Loaders/Processes/Extensions/NcaExtensions.cs
+@@ -88,7 +88,7 @@ namespace Ryujinx.HLE.Loaders.Processes.Extensions
+             {
+                 romFs = ((ModLoader)Switch.Current.FileSystem.ModLoader).ApplyRomFsMods(processResult.ProgramId, romFs);
+ 
+-                Switch.Current.FileSystem.SetRomFs(processResult.ProcessId, romFs.AsStream(FileAccess.Read));
++                Switch.Current.FileSystem.SetRomFs(processResult.ProcessId, romFs);
+             }
+ 
+             // Don't create save data for system programs.
+diff --git a/src/Ryujinx.HLE/Loaders/Processes/Extensions/PartitionFileSystemExtensions.cs b/src/Ryujinx.HLE/Loaders/Processes/Extensions/PartitionFileSystemExtensions.cs
+index 50c158546ec2588f8132676d7d28231e628fffe8..23bd18c9e63095b216be66f340eddff1687936d6 100644
+--- a/src/Ryujinx.HLE/Loaders/Processes/Extensions/PartitionFileSystemExtensions.cs
++++ b/src/Ryujinx.HLE/Loaders/Processes/Extensions/PartitionFileSystemExtensions.cs
+@@ -1,3 +1,5 @@
++using LibHac.Fs;
++using LibHac.Common;
+ using LibHac.Fs.Fsa;
+ using LibHac.FsSystem;
+ using LibHac.Ncm;
+@@ -67,10 +69,10 @@ namespace Ryujinx.HLE.Loaders.Processes.Extensions
+             Nca patchNca = null;
+             Nca controlNca = null;
+ 
++            Switch device = Switch.Current;
++
+             try
+             {
+-                Switch device = Switch.Current;
+-                
+                 Dictionary<ulong, ContentMetaData> applications = partitionFileSystem.GetContentData(ContentMetaType.Application, device.FileSystem, Switch.Current.Config.FsIntegrityCheckLevel);
+ 
+                 if (applicationId == 0)
+@@ -150,19 +152,14 @@ namespace Ryujinx.HLE.Loaders.Processes.Extensions
+                         {
+                             if (downloadableContentNca.Enabled)
+                             {
+-                                if (downloadableContentNca.Enabled)
+-                                {
+-                                    NcmService.ContentManager.AddAocItem(downloadableContentNca.TitleId, downloadableContentContainer.ContainerPath, downloadableContentNca.FullPath);
+-                                }
+-                            }
+-                            else
+-                            {
+-                                Logger.Warning?.Print(LogClass.Application, $"Cannot find AddOnContent file {downloadableContentContainer.ContainerPath}. It may have been moved or renamed.");
++                                NcmService.ContentManager.AddAocItem(downloadableContentNca.TitleId, containerPath, downloadableContentNca.FullPath);
+                             }
+                         }
+                     }
+                 }
+ 
++                LoadBundledDownloadableContents(partitionFileSystem, device, path, mainNca.ProgramIdBase);
++
+                 return (true, mainNca.Load(patchNca, controlNca));
+             }
+ 
+@@ -187,7 +184,7 @@ namespace Ryujinx.HLE.Loaders.Processes.Extensions
+ 
+             ContentMetaData newestUpdate = null;
+ 
+-            foreach ((ulong applicationTitleId, ContentMetaData content) in partitionFileSystem.GetContentData(ContentMetaType.Patch, device.FileSystem, device.System.FsIntegrityCheckLevel))
++            foreach ((ulong applicationTitleId, ContentMetaData content) in partitionFileSystem.GetContentData(ContentMetaType.Patch, device.FileSystem, device.Config.FsIntegrityCheckLevel))
+             {
+                 if ((applicationTitleId & ~0x1FFFUL) != titleIdBase)
+                 {
+@@ -205,8 +202,8 @@ namespace Ryujinx.HLE.Loaders.Processes.Extensions
+                 return false;
+             }
+ 
+-            patchNca = newestUpdate.GetNcaByType(device.FileSystem.KeySet, ContentType.Program, device.Configuration.UserChannelPersistence.Index);
+-            controlNca = newestUpdate.GetNcaByType(device.FileSystem.KeySet, ContentType.Control, device.Configuration.UserChannelPersistence.Index);
++            patchNca = newestUpdate.GetNcaByType(device.FileSystem.KeySet, ContentType.Program, AmService.UserChannelPersistence.Index);
++            controlNca = newestUpdate.GetNcaByType(device.FileSystem.KeySet, ContentType.Control, AmService.UserChannelPersistence.Index);
+ 
+             return patchNca != null;
+         }
+@@ -221,7 +218,7 @@ namespace Ryujinx.HLE.Loaders.Processes.Extensions
+             where THeader : unmanaged, IPartitionFileSystemHeader
+             where TEntry : unmanaged, IPartitionFileSystemEntry
+         {
+-            HashSet<ulong> loadedAocTitleIds = device.Configuration.ContentManager.GetAocTitleIds().ToHashSet();
++            HashSet<ulong> loadedAocTitleIds = NcmService.ContentManager.GetAocTitleIds().ToHashSet();
+ 
+             foreach (DirectoryEntryEx fileEntry in partitionFileSystem.EnumerateEntries("/", "*.nca"))
+             {
+@@ -240,7 +237,7 @@ namespace Ryujinx.HLE.Loaders.Processes.Extensions
+                         continue;
+                     }
+ 
+-                    device.Configuration.ContentManager.AddAocItem(nca.Header.TitleId, path, fileEntry.FullPath);
++                    NcmService.ContentManager.AddAocItem(nca.Header.TitleId, path, fileEntry.FullPath);
+                 }
+                 catch (Exception exception)
+                 {
+diff --git a/src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs b/src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs
+index d92e34d35072d0535e9ff2e754f5e0aba96a190b..edf26f099c05ccad486e222669db3bc090190c1d 100644
+--- a/src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs
++++ b/src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs
+@@ -321,7 +321,7 @@ namespace Ryujinx.HLE.Loaders.Processes
+                 // Load RomFS.
+                 if (romfsStorage != null)
+                 {
+-                    Switch.Current.FileSystem.SetRomFs(processResult.ProcessId, romfsStream);
++                    Switch.Current.FileSystem.SetRomFs(processResult.ProcessId, romfsStorage);
+                 }
+ 
+                 // Start process.
+diff --git a/src/Ryujinx.HLE/Ryujinx.HLE.csproj b/src/Ryujinx.HLE/Ryujinx.HLE.csproj
+index 99266715ea6999861ee1519be25517d7009c231f..76fdbde35ac43df2bac8fc66c64f5334feb366ec 100644
+--- a/src/Ryujinx.HLE/Ryujinx.HLE.csproj
++++ b/src/Ryujinx.HLE/Ryujinx.HLE.csproj
+@@ -17,6 +17,7 @@
+     <ProjectReference Include="..\ARMeilleure\ARMeilleure.csproj" />
+     <ProjectReference Include="..\Ryujinx.Graphics.Gpu\Ryujinx.Graphics.Gpu.csproj" />
+     <ProjectReference Include="..\Ryujinx.Graphics.GAL\Ryujinx.Graphics.GAL.csproj" />
++    <ProjectReference Include="..\Ryujinx.HLE.Generators\Ryujinx.HLE.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+   </ItemGroup>
+ 
+   <ItemGroup>
+diff --git a/src/Ryujinx.HLE/Switch.cs b/src/Ryujinx.HLE/Switch.cs
+index 060fc1b405a0516d36091ebddd28756c519c08cf..4e095413577739779a07ba4a47ac84367913ffc6 100644
+--- a/src/Ryujinx.HLE/Switch.cs
++++ b/src/Ryujinx.HLE/Switch.cs
+@@ -1,3 +1,5 @@
++using Ryujinx.Memory;
++using Ryujinx.Graphics.Gpu;
+ using LibHac.Common;
+ using LibHac.Fs.Shim;
+ using LibHac.Ns;
+@@ -72,6 +74,14 @@ namespace Ryujinx.HLE
+             
+             TickScalar = TurboMode ? System.Config.TickScalar : TickSource.RealityTickScalar;
+             PerformanceState.PerformanceMode = System.State.DockedMode ? PerformanceMode.Boost : PerformanceMode.Default;
++
++            if (GraphicsConfig.EnableHostMemoryBudgetTracking &&
++                MemoryPressureMonitor.IsSupported &&
++                !MemoryPressureMonitor.Start())
++            {
++                Logger.Warning?.Print(LogClass.Emulation,
++                    "Could not subscribe to host memory pressure notifications; caches will only be trimmed by their own limits.");
++            }
+         }
+ 
+         public bool LoadCart(string exeFsDir, string romFsFile = null) => Processes.LoadUnpackedNca(exeFsDir, romFsFile);
+@@ -88,7 +98,14 @@ namespace Ryujinx.HLE
+             {
+                 if (LibHacHorizonManager.ApplicationClient != null)
+                 {
+-                    ProcessManagerService.PmClient.Fs.UnregisterProgram(LibHacHorizonManager.ApplicationClient.Os.GetCurrentProcessId().Value).ThrowIfFailure();
++                    // A title that failed to load may never have been registered. That must not stop the
++                    // rest of the session from being released.
++                    LibHac.Result result = ProcessManagerService.PmClient.Fs.UnregisterProgram(LibHacHorizonManager.ApplicationClient.Os.GetCurrentProcessId().Value);
++
++                    if (result.IsFailure())
++                    {
++                        Logger.Warning?.Print(LogClass.Application, $"Could not unregister the title: {result.ToStringWithName()}");
++                    }
+                 }
+             }
+             
+diff --git a/src/Ryujinx.Horizon/Common/Device.cs b/src/Ryujinx.Horizon/Common/Device.cs
+index ac6faa9dca7fb95fc869ea5fba6ea67a3bbad34c..c40c916ef1a162844b74d33b53766e34a01fcf5c 100644
+--- a/src/Ryujinx.Horizon/Common/Device.cs
++++ b/src/Ryujinx.Horizon/Common/Device.cs
+@@ -3,6 +3,7 @@ using LibHac.Ns;
+ using Ryujinx.Audio.Backends.CompatLayer;
+ using Ryujinx.Audio.Integration;
+ using Ryujinx.Common.Configuration;
++using Ryujinx.Common.Logging;
+ using Ryujinx.Cpu;
+ using Ryujinx.Graphics.GAL;
+ using Ryujinx.Graphics.Gpu;
+@@ -80,8 +81,9 @@ namespace Ryujinx.Horizon.Common
+             EnableInternetAccess = config.EnableInternetAccess;
+ #pragma warning restore IDE0055
+             
+-            MemoryAllocationFlags memoryAllocationFlags = config.MemoryManagerMode == MemoryManagerMode.SoftwarePageTable
+-                ? MemoryAllocationFlags.Reserve
++            MemoryAllocationFlags memoryAllocationFlags = OperatingSystem.IsIOS() ||
++                    config.MemoryManagerMode == MemoryManagerMode.SoftwarePageTable
++                ? MemoryAllocationFlags.None
+                 : MemoryAllocationFlags.Reserve | MemoryAllocationFlags.Mirrorable;
+             
+             Memory = new MemoryBlock(config.MemoryConfiguration.DramSize, memoryAllocationFlags);
+@@ -97,6 +99,46 @@ namespace Ryujinx.Horizon.Common
+ 
+             Current.Memory.Commit(address, endAddress - address);
+         }
++
++        /// <summary>
++        /// Releases the host pages backing a range of guest physical memory that is no longer in use.
++        /// </summary>
++        /// <param name="address">Offset into the backing memory of the range to release</param>
++        /// <param name="size">Size of the range to release</param>
++        /// <returns>Number of bytes actually released</returns>
++        internal static ulong DecommitMemory(ulong address, ulong size)
++        {
++            if (!MemoryReclaim.GuestPhysicalEnabled || Current?.Memory is not { } memory)
++            {
++                return 0;
++            }
++
++            ulong alignment = MemoryBlock.GetPageSize();
++            ulong endAddress = address + size;
++
++            address = (address + (alignment - 1)) & ~(alignment - 1);
++            endAddress &= ~(alignment - 1);
++
++            if (endAddress <= address)
++            {
++                return 0;
++            }
++
++            ulong alignedSize = endAddress - address;
++
++            if (alignedSize < MemoryReclaim.GuestPhysicalMinimumSize || !memory.TryDecommit(address, alignedSize))
++            {
++                return 0;
++            }
++
++            MemoryReclaim.AddGuestPhysicalBytes(alignedSize);
++
++            Logger.Debug?.Print(LogClass.Kernel,
++                $"Released 0x{alignedSize:X} bytes of guest physical memory at 0x{address:X} " +
++                $"(0x{MemoryReclaim.GuestPhysicalBytes:X} total)");
++
++            return alignedSize;
++        }
+         
+         public void SimulateWakeUpMessage()
+         {
+@@ -123,6 +165,13 @@ namespace Ryujinx.Horizon.Common
+ 
+         public void ProcessFrame()
+         {
++            MemoryPressureLevel pressure = MemoryPressureMonitor.ConsumePendingLevel();
++
++            if (pressure != MemoryPressureLevel.Normal)
++            {
++                Gpu.TrimCaches(pressure);
++            }
++
+             Gpu.ProcessShaderCacheQueue();
+             Gpu.Renderer.PreFrame();
+             Gpu.GPFifo.DispatchCalls();
+@@ -169,6 +218,8 @@ namespace Ryujinx.Horizon.Common
+         public bool WaitFifo() => Gpu.GPFifo.WaitForCommands();
+         public bool ConsumeFrameAvailable() => Gpu.Window.ConsumeFrameAvailable();
+         public void PresentFrame(Action swapBuffersCallback) => Gpu.Window.Present(swapBuffersCallback);
++        public bool PresentLoop(Action swapBuffersCallback) => Gpu.Window.PresentLoop(swapBuffersCallback);
++        public void SetUnboundedPresentTargetFps(int targetFps) => Gpu.Window.SetUnboundedPresentTargetFps(targetFps);
+         public void DisposeGpu() => Gpu.Dispose();
+         
+         public void Dispose()
+diff --git a/src/Ryujinx.Horizon/Common/HorizonConfig.cs b/src/Ryujinx.Horizon/Common/HorizonConfig.cs
+index 89859639e97f78b8992d0230054bc68344710c6a..eb1268a1360f09d1aee82615f0359d41708103d0 100644
+--- a/src/Ryujinx.Horizon/Common/HorizonConfig.cs
++++ b/src/Ryujinx.Horizon/Common/HorizonConfig.cs
+@@ -27,6 +27,16 @@ namespace Ryujinx.Horizon.Common
+         /// </summary>
+         public string MultiplayerLanInterfaceId { get; set; }
+         
++        /// <summary>
++        /// Host-provided IPv4 address for the multiplayer LAN interface. Used on iOS only.
++        /// </summary>
++        public string MultiplayerLanInterfaceAddress { get; set; }
++
++        /// <summary>
++        /// Host-provided IPv4 subnet mask for the multiplayer LAN interface. Used on iOS only.
++        /// </summary>
++        public string MultiplayerLanInterfaceSubnetMask { get; set; }
++
+         /// <summary>
+         /// Multiplayer Passphrase
+         /// </summary>
+diff --git a/src/Ryujinx.Horizon/Horizon.cs b/src/Ryujinx.Horizon/Horizon.cs
+index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..d8a9316714408ae81e730052a1699752b46d0f1e 100644
+--- a/src/Ryujinx.Horizon/Horizon.cs
++++ b/src/Ryujinx.Horizon/Horizon.cs
+@@ -139,11 +139,12 @@ namespace Ryujinx.Horizon
+                 KernelConstants.UserSlabHeapItemSize,
+                 KernelConstants.UserSlabHeapSize);
+             
++            // Set first: the preemption thread ends as soon as it sees that the kernel is not running.
++            Running = true;
++
+             StartPreemptionThread();
+             
+             KernelInitialized = true;
+-
+-            Running = true;
+             
+             State = new SystemStateMgr();
+             
+@@ -160,14 +161,17 @@ namespace Ryujinx.Horizon
+             CurrentThread = thread;
+         }
+         
+-        private static void StartPreemptionThread()
++        private Thread _preemptionThread;
++
++        private void StartPreemptionThread()
+         {
+             void PreemptionThreadStart()
+             {
+                 KScheduler.PreemptionThreadLoop();
+             }
+ 
+-            new Thread(PreemptionThreadStart) { Name = "HLE.PreemptionThread" }.Start();
++            _preemptionThread = new Thread(PreemptionThreadStart) { Name = "HLE.PreemptionThread" };
++            _preemptionThread.Start();
+         }
+ 
+         public KProcess GetProcessByPid(ulong pid) => Processes.GetValueOrDefault(pid);
+@@ -376,6 +380,16 @@ namespace Ryujinx.Horizon
+             
+             Running = false;
+ 
++            // These reach the kernel through statics, so any left over would act on the next session.
++            _preemptionThread?.Join();
++
++            int remaining = KThread.WaitForHostThreads(2000);
++
++            if (remaining > 0)
++            {
++                Logger.Warning?.Print(LogClass.Kernel, $"{remaining} kernel threads were still running when the session closed.");
++            }
++
+             for (int i = 0; i < KScheduler.CpuCoresCount; i++)
+             {
+                 Schedulers[i].Dispose();
+diff --git a/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs b/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs
+index 7893f0b873f56ed483d3f493dfccbd67f92b6b62..0f4be4bb1413d2b400cc0eaf9b1532dce6b6aaa7 100644
+--- a/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs
++++ b/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs
+@@ -45,7 +45,7 @@ namespace Ryujinx.Horizon.Kernel.Common
+             }
+         }
+ 
+-        public static KMemoryRegionManager[] GetMemoryRegions(KernelContext context, MemorySize size, MemoryArrange arrange)
++        public static KMemoryRegionManager[] GetMemoryRegions(MemorySize size, MemoryArrange arrange)
+         {
+             ulong poolEnd = KSystemControl.GetDramEndAddress(size);
+             ulong applicationPoolSize = KSystemControl.GetApplicationPoolSize(arrange);
+@@ -74,16 +74,16 @@ namespace Ryujinx.Horizon.Kernel.Common
+ 
+             return
+             [
+-                GetMemoryRegion(context, applicationPool),
+-                GetMemoryRegion(context, appletPool),
+-                GetMemoryRegion(context, servicePool),
+-                GetMemoryRegion(context, nvServicesPool)
++                GetMemoryRegion(applicationPool),
++                GetMemoryRegion(appletPool),
++                GetMemoryRegion(servicePool),
++                GetMemoryRegion(nvServicesPool)
+             ];
+         }
+ 
+-        private static KMemoryRegionManager GetMemoryRegion(KernelContext context, MemoryRegion region)
++        private static KMemoryRegionManager GetMemoryRegion(MemoryRegion region)
+         {
+-            return new KMemoryRegionManager(context, region.Address, region.Size, region.EndAddress);
++            return new KMemoryRegionManager(region.Address, region.Size, region.EndAddress);
+         }
+     }
+ }
+diff --git a/src/Ryujinx.Horizon/Kernel/Memory/KMemoryManager.cs b/src/Ryujinx.Horizon/Kernel/Memory/KMemoryManager.cs
+index 1dcbe153cf4e7b349a43c2060970102914d8e2af..2e9f41eee4f91d53d858e6602c6324c9a433bfe0 100644
+--- a/src/Ryujinx.Horizon/Kernel/Memory/KMemoryManager.cs
++++ b/src/Ryujinx.Horizon/Kernel/Memory/KMemoryManager.cs
+@@ -7,9 +7,9 @@ namespace Ryujinx.Horizon.Kernel.Memory
+     {
+         public KMemoryRegionManager[] MemoryRegions { get; }
+ 
+-        public KMemoryManager(KernelContext context, MemorySize size, MemoryArrange arrange)
++        public KMemoryManager(MemorySize size, MemoryArrange arrange)
+         {
+-            MemoryRegions = KernelInit.GetMemoryRegions(context, size, arrange);
++            MemoryRegions = KernelInit.GetMemoryRegions(size, arrange);
+         }
+ 
+         private KMemoryRegionManager GetMemoryRegion(ulong address)
+diff --git a/src/Ryujinx.Horizon/Kernel/Memory/KMemoryRegionManager.cs b/src/Ryujinx.Horizon/Kernel/Memory/KMemoryRegionManager.cs
+index cffebf1caa5e22dd5c557f1243c32c12d2d3da56..c409e9d8bec00af85234667104aa229aea136149 100644
+--- a/src/Ryujinx.Horizon/Kernel/Memory/KMemoryRegionManager.cs
++++ b/src/Ryujinx.Horizon/Kernel/Memory/KMemoryRegionManager.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Memory;
+ using Ryujinx.Horizon.Common;
+ using Ryujinx.Horizon.Results;
+ using System.Diagnostics;
+@@ -7,7 +8,6 @@ namespace Ryujinx.Horizon.Kernel.Memory
+     public class KMemoryRegionManager
+     {
+         private readonly KPageHeap _pageHeap;
+-        private readonly KernelContext _context;
+ 
+         public ulong Address { get; }
+         public ulong Size { get; }
+@@ -15,9 +15,8 @@ namespace Ryujinx.Horizon.Kernel.Memory
+ 
+         private readonly ushort[] _pageReferenceCounts;
+ 
+-        public KMemoryRegionManager(KernelContext context, ulong address, ulong size, ulong endAddr)
++        public KMemoryRegionManager(ulong address, ulong size, ulong endAddr)
+         {
+-            _context = context;
+             Address = address;
+             Size = size;
+ 
+@@ -178,12 +177,12 @@ namespace Ryujinx.Horizon.Kernel.Memory
+ 
+         private void ReleaseToHost(ulong address, ulong pagesCount)
+         {
+-            if (_context == null || !MemoryReclaim.GuestPhysicalEnabled)
++            if (!MemoryReclaim.GuestPhysicalEnabled)
+             {
+                 return;
+             }
+ 
+-            _context.DecommitMemory(address - DramMemoryMap.DramBase, pagesCount * KPageTableBase.PageSize);
++            Device.DecommitMemory(address - DramMemoryMap.DramBase, pagesCount * KPageTableBase.PageSize);
+         }
+ 
+         public ulong GetFreePages()
+diff --git a/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs b/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs
+index 8bc7413487d62cf6edcda9ecdadbce10cc6955e0..69a7ca758c62c73cc310600a19ef42ce4e0ec940 100644
+--- a/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs
++++ b/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs
+@@ -334,6 +334,10 @@ namespace Ryujinx.Horizon.Kernel.Threading
+                 if ((SchedFlags & ThreadSchedState.LowMask) == ThreadSchedState.Initialized)
+                 {
+                     SchedFlags = ThreadSchedState.Terminated;
++
++                    // Returning without leaving would hold the kernel lock forever.
++                    KCriticalSection.Leave();
++
+                     return ThreadSchedState.Terminated;
+                 }
+                 
+@@ -1271,7 +1275,42 @@ namespace Ryujinx.Horizon.Kernel.Threading
+             Interlocked.Add(ref _totalTimeRunning, ticks);
+         }
+ 
++        private static int _liveHostThreads;
++
++        /// <summary>
++        /// Waits until the host threads behind all kernel threads have ended, so nothing they still use is
++        /// released under them, or replaced by the next session.
++        /// </summary>
++        /// <returns>Number of threads that are still alive when the time runs out</returns>
++        internal static int WaitForHostThreads(int timeoutMs)
++        {
++            int own = Horizon.CurrentThread != null ? 1 : 0;
++            long deadline = Environment.TickCount64 + timeoutMs;
++            int live;
++
++            while ((live = Volatile.Read(ref _liveHostThreads) - own) > 0 && Environment.TickCount64 < deadline)
++            {
++                Thread.Sleep(1);
++            }
++
++            return live;
++        }
++
+         private void ThreadStart()
++        {
++            Interlocked.Increment(ref _liveHostThreads);
++
++            try
++            {
++                HostThreadMain();
++            }
++            finally
++            {
++                Interlocked.Decrement(ref _liveHostThreads);
++            }
++        }
++
++        private void HostThreadMain()
+         {
+             _protectedSchedulerWaitEvent.Wait();
+             DebugHalt.Reset();
+diff --git a/src/Ryujinx.Horizon/Sdk/Account/Impl/AccountManager.cs b/src/Ryujinx.Horizon/Sdk/Account/Impl/AccountManager.cs
+index b2ae37a337cfc3548b420725ca23655287f37505..4c35f5767f5a353a8c73a407c8c6e59bd22d2ea7 100644
+--- a/src/Ryujinx.Horizon/Sdk/Account/Impl/AccountManager.cs
++++ b/src/Ryujinx.Horizon/Sdk/Account/Impl/AccountManager.cs
+@@ -23,7 +23,7 @@ namespace Ryujinx.Horizon.Sdk.Account.Impl
+         // outside of the AccountManager.
+         private readonly HorizonClient _horizonClient;
+ 
+-        private readonly ConcurrentDictionary<string, UserProfile> _profiles;
++        private ConcurrentDictionary<string, UserProfile> _profiles;
+         private List<UserProfile> _storedOpenedUsers;
+ 
+         public static readonly byte[] DefaultUserImage = Convert.FromBase64String("/9j/4Q/+RXhpZgAATU0AKgAAAAgACAESAAMAAAABAAEAAAEaAAUAAAABAAAAbgEbAAUAAAABAAAAdgEoAAMAAAABAAIAAAExAAIAAAAiAAAAfgEyAAIAAAAUAAAAoAITAAMAAAABAAEAAIdpAAQAAAABAAAAtAAAAAAAAABIAAAAAQAAAEgAAAABQWRvYmUgUGhvdG9zaG9wIENDIDIwMTggKFdpbmRvd3MpADIwMTg6MDk6MjEgMDY6MDY6MjQAAAeQAAAHAAAABDAyMjGRAQAHAAAABAECAwCgAAAHAAAABDAxMDCgAQADAAAAAf//AACgAgAEAAAAAQAAAQCgAwAEAAAAAQAAAQCkBgADAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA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");
+@@ -62,6 +62,19 @@ namespace Ryujinx.Horizon.Sdk.Account.Impl
+             }
+         }
+ 
++        public void Refresh()
++        {
++            _profiles = new ConcurrentDictionary<string, UserProfile>();
++            _accountSaveDataManager = new AccountSaveDataManager(_profiles);
++
++            if (_profiles.IsEmpty)
++            {
++                AddUser("MeloNX", DefaultUserImage, DefaultUserId);
++
++                OpenUser(DefaultUserId);
++            }
++        }
++
+         public void AddUser(string name, byte[] image, Uid userId = new())
+         {
+             if (userId == default)
+diff --git a/src/Ryujinx.Horizon/Sdk/Account/Impl/ManagerServer.cs b/src/Ryujinx.Horizon/Sdk/Account/Impl/ManagerServer.cs
+index cb6ae8d8e5fa2707c9994b173da71479d0b0a5af..b27a2801f06092d4ed11a6f9d38b9c9b8450ee09 100644
+--- a/src/Ryujinx.Horizon/Sdk/Account/Impl/ManagerServer.cs
++++ b/src/Ryujinx.Horizon/Sdk/Account/Impl/ManagerServer.cs
+@@ -20,7 +20,7 @@ namespace Ryujinx.Horizon.Sdk.Account.Impl
+         // TODO: Determine where and how NetworkServiceAccountId is set.
+         private const long DefaultNetworkServiceAccountId = 0xcafe;
+ 
+-        private long NetworkServiceAccountId => _userId == default ? DefaultNetworkServiceAccountId : DefaultNetworkServiceAccountId + _userId.High;
++        private long NetworkServiceAccountId => _userId == default ? DefaultNetworkServiceAccountId : unchecked(DefaultNetworkServiceAccountId + (long)_userId.High);
+ 
+ 
+ #pragma warning disable IDE0052 // Remove unread private member
+@@ -96,7 +96,7 @@ namespace Ryujinx.Horizon.Sdk.Account.Impl
+ 
+             Logger.Stub?.PrintStub(LogClass.ServiceAcc, new { NetworkServiceAccountId });
+ 
+-            networkServiceAccountId = new NetworkServiceAccountId(NetworkServiceAccountId);
++            networkServiceAccountId = new NetworkServiceAccountId((ulong)NetworkServiceAccountId);
+ 
+             return AccountResult.Success;
+         }
+diff --git a/src/Ryujinx.Horizon/Sdk/Fssrv/Impl/VirtualFileSystem.cs b/src/Ryujinx.Horizon/Sdk/Fssrv/Impl/VirtualFileSystem.cs
+index fa6fd5ca686fa5ca8669dc71dd4f9efef25e933e..7ade00d40b2d84f50ad6e2524632b3e33c51addb 100644
+--- a/src/Ryujinx.Horizon/Sdk/Fssrv/Impl/VirtualFileSystem.cs
++++ b/src/Ryujinx.Horizon/Sdk/Fssrv/Impl/VirtualFileSystem.cs
+@@ -55,7 +55,7 @@ namespace Ryujinx.Horizon.Sdk.Fssrv.Impl
+         {
+             ReloadKeySet();
+             ModLoader = modLoader; // Should only be created once
+-            _romFsByPid = new ConcurrentDictionary<ulong, Stream>();
++            _romFsByPid = new ConcurrentDictionary<ulong, LibHac.Fs.IStorage>();
+         }
+ 
+         public void LoadRomFs(ulong pid, string fileName)
+diff --git a/src/Ryujinx.Horizon/Sdk/Hid/Types/HidDevices/NpadDevices.cs b/src/Ryujinx.Horizon/Sdk/Hid/Types/HidDevices/NpadDevices.cs
+index f334099a8e1d9bab11d0f4afe9c59d729f0c3d9e..5dfb9c88e09b93c6d2216a615119fd4d6dacbbd2 100644
+--- a/src/Ryujinx.Horizon/Sdk/Hid/Types/HidDevices/NpadDevices.cs
++++ b/src/Ryujinx.Horizon/Sdk/Hid/Types/HidDevices/NpadDevices.cs
+@@ -218,6 +218,18 @@ namespace Ryujinx.Horizon.Sdk.Hid.Types.HidDevices
+             }
+         }
+ 
++        private void SignalStyleSetUpdate(PlayerIndex player)
++        {
++            // Controllers can be attached from frontend threads, which belong to no guest process. The event
++            // handle lives in this service's table; set it every time, as host threads outlive a game.
++            if (Horizon.CurrentThread == null)
++            {
++                Horizon.CurrentProcessBackup = HidService.HidProcess;
++            }
++
++            Os.SignalSystemEvent(ref _styleSetUpdateEvents[(int)player]);
++        }
++
+         private void SetupNpad(PlayerIndex player, NpadStyleTag type)
+         {
+             ref NpadInternalState controller = ref HidService.HidImpl.SharedMemory.Npads[(int)player].InternalState;
+@@ -233,7 +245,7 @@ namespace Ryujinx.Horizon.Sdk.Hid.Types.HidDevices
+ 
+             if (type == NpadStyleTag.None)
+             {
+-                Os.SignalSystemEvent(ref _styleSetUpdateEvents[(int)player]); // Signal disconnect
++                SignalStyleSetUpdate(player); // Signal disconnect
+                 ActiveCount--;
+ 
+                 Logger.Info?.Print(LogClass.Hid, $"Disconnected Controller {oldType} from {player}");
+@@ -311,7 +323,7 @@ namespace Ryujinx.Horizon.Sdk.Hid.Types.HidDevices
+ #pragma warning restore IDE0055
+             }
+ 
+-            Os.SignalSystemEvent(ref _styleSetUpdateEvents[(int)player]);
++            SignalStyleSetUpdate(player);
+             ActiveCount++;
+ 
+             Logger.Info?.Print(LogClass.Hid, $"Connected Controller {type} to {player}");
+diff --git a/src/Ryujinx.Horizon/Sdk/Ldn/LdnMitm/LdnMitmClient.cs b/src/Ryujinx.Horizon/Sdk/Ldn/LdnMitm/LdnMitmClient.cs
+index 6d2ec8019aae417a918485608daa8571eca0b7eb..3fdd6d862f35f9e8f26f24437082094d4e6e6be5 100644
+--- a/src/Ryujinx.Horizon/Sdk/Ldn/LdnMitm/LdnMitmClient.cs
++++ b/src/Ryujinx.Horizon/Sdk/Ldn/LdnMitm/LdnMitmClient.cs
+@@ -23,7 +23,9 @@ namespace Ryujinx.Horizon.Sdk.Ldn.LdnMitm
+ 
+         public LdnMitmClient()
+         {
+-            UnicastIPAddressInformation localIpInterface = NetworkHelpers.GetLocalInterface(Device.Current.System.Config.MultiplayerLanInterfaceId).Item2;
++            HorizonConfig config = Device.Current.System.Config;
++            IPAddress localAddress;
++            IPAddress localSubnetMask;
+ 
+             if (OperatingSystem.IsIOS())
+             {
+diff --git a/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs b/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs
+index 7eb6bd29718271b36ec1c546f19a66c09713c5c7..b52d801758cb8eb573c4c56606797cf240532d6c 100644
+--- a/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs
++++ b/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs
+@@ -20,5 +20,7 @@ namespace Ryujinx.Horizon.Sdk.Settings.Types
+         SimplifiedChinese,
+         TraditionalChinese,
+         BrazilianPortuguese,
++        Polish,
++        Thai,
+     }
+ }
+diff --git a/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs b/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs
+index e8c786c2e2221e671f920551ef25cd09f2bbf960..b592f2f3af6bb2576d662b8f6bacd73ad530220d 100644
+--- a/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs
++++ b/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs
+@@ -699,7 +699,7 @@ namespace Ryujinx.Horizon.Services.Filesystem.Ipc
+         // OpenDataStorageByCurrentProcess() -> object<nn::fssrv::sf::IStorage> dataStorage
+         public FsResult OpenDataStorageByCurrentProcess(out IStorage storage)
+         {
+-            LibHac.Fs.IStorage strg = Device.Current.FileSystem.GetRomFs(_pid).AsStorage(true);
++            LibHac.Fs.IStorage strg = Device.Current.FileSystem.GetRomFsStorage(_pid);
+             using SharedRef<LibHac.Fs.IStorage> sharedStorage = new(strg);
+             using SharedRef<LibHac.FsSrv.Sf.IStorage> sfStorage = new(new LibHac.FsSrv.Impl.StorageInterfaceAdapter(ref sharedStorage.Ref));
+ 
+@@ -789,7 +789,7 @@ namespace Ryujinx.Horizon.Services.Filesystem.Ipc
+         // OpenPatchDataStorageByCurrentProcess() -> object<nn::fssrv::sf::IStorage>
+         public FsResult OpenPatchDataStorageByCurrentProcess(out IStorage storage)
+         {
+-            LibHac.Fs.IStorage strg = Device.Current.FileSystem.GetRomFs(_pid).AsStorage(true);
++            LibHac.Fs.IStorage strg = Device.Current.FileSystem.GetRomFsStorage(_pid);
+             using SharedRef<LibHac.Fs.IStorage> sharedStorage = new(strg);
+             using SharedRef<LibHac.FsSrv.Sf.IStorage> sfStorage = new(new LibHac.FsSrv.Impl.StorageInterfaceAdapter(ref sharedStorage.Ref));
+ 
+@@ -809,7 +809,7 @@ namespace Ryujinx.Horizon.Services.Filesystem.Ipc
+                 throw new NotImplementedException($"Accessing storage from other programs is not supported (program index = {programIndex}).");
+             }
+ 
+-            LibHac.Fs.IStorage strg = Device.Current.FileSystem.GetRomFs(_pid).AsStorage(true);
++            LibHac.Fs.IStorage strg = Device.Current.FileSystem.GetRomFsStorage(_pid);
+             using SharedRef<LibHac.Fs.IStorage> sharedStorage = new(strg);
+             using SharedRef<LibHac.FsSrv.Sf.IStorage> sfStorage = new(new LibHac.FsSrv.Impl.StorageInterfaceAdapter(ref sharedStorage.Ref));
+ 
+diff --git a/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs b/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs
+index 6e6a0033871a967cf95d7a1358a33a3fa31b8655..61f5fb9ad57dcd92a5df4c04ffa16cc73e1b63a2 100644
+--- a/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs
++++ b/src/Ryujinx.Horizon/Services/Hid/Hid/HidImpl.cs
+@@ -64,7 +64,7 @@ namespace Ryujinx.Horizon.Services.Hid.Hid
+             
+             HidStorage = new SharedMemoryStorage(hidPageList);
+ 
+-            SharedMemory = SharedMemory.Create();
++            SharedMemory.Initialize(ref SharedMemory);
+ 
+             HidSharedMem = new KSharedMemory(HidStorage, 0, 0, KMemoryPermission.Read);
+ 
+diff --git a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
+index e51d655ffc14a514435d9486e5782155aa24b395..da5ef05cf4752f2d301aced4d393934e7a8a9953 100644
+--- a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
++++ b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
+@@ -1173,7 +1173,17 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
+ 
+                                 break;
+                             case MultiplayerMode.LdnMitm:
+-                                NetworkClient = new LdnMitmClient();
++                                try
++                                {
++                                    NetworkClient = new LdnMitmClient();
++                                }
++                                catch (Exception ex)
++                                {
++                                    Logger.Error?.Print(LogClass.ServiceLdn, "Could not initialize ldn_mitm. Defaulting to stubbed wireless.");
++                                    Logger.Error?.Print(LogClass.ServiceLdn, ex.Message);
++                                    NetworkClient = new LdnDisabledClient();
++                                }
++
+                                 break;
+                             case MultiplayerMode.Disabled:
+                                 NetworkClient = new LdnDisabledClient();
+diff --git a/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs b/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs
+index 77aaf8c92b5d8bf30d78fc4930a3ca2bbd7b8c36..8c72d09dfcecd54fc0462c2364852144b2c2b5ef 100644
+--- a/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs
++++ b/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs
+@@ -17,7 +17,6 @@ using Ryujinx.Horizon.Sdk.Sf.Hipc;
+ using Ryujinx.Memory;
+ using System;
+ using System.Collections.Generic;
+-using System.Reflection;
+ 
+ namespace Ryujinx.Horizon.Services.Nv.Ipc
+ {
+@@ -29,20 +28,20 @@ namespace Ryujinx.Horizon.Services.Nv.Ipc
+             "/dev/nvhost-prof-gpu"
+         ];
+ 
+-        private static readonly Dictionary<string, Type> _deviceFileRegistry = new()
++        private static readonly Dictionary<string, Func<IVirtualMemoryManager, ulong, NvDeviceFile>> _deviceFileRegistry = new()
+         {
+-            { "/dev/nvmap",           typeof(NvMapDeviceFile)         },
+-            { "/dev/nvhost-ctrl",     typeof(NvHostCtrlDeviceFile)    },
+-            { "/dev/nvhost-ctrl-gpu", typeof(NvHostCtrlGpuDeviceFile) },
+-            { "/dev/nvhost-as-gpu",   typeof(NvHostAsGpuDeviceFile)   },
+-            { "/dev/nvhost-gpu",      typeof(NvHostGpuDeviceFile)     },
+-            //{ "/dev/nvhost-msenc",    typeof(NvHostChannelDeviceFile) },
+-            { "/dev/nvhost-nvdec",    typeof(NvHostChannelDeviceFile) },
+-            //{ "/dev/nvhost-nvjpg",    typeof(NvHostChannelDeviceFile) },
+-            { "/dev/nvhost-vic",      typeof(NvHostChannelDeviceFile) },
+-            //{ "/dev/nvhost-display",  typeof(NvHostChannelDeviceFile) },
+-            { "/dev/nvhost-dbg-gpu",  typeof(NvHostDbgGpuDeviceFile)  },
+-            { "/dev/nvhost-prof-gpu", typeof(NvHostProfGpuDeviceFile) },
++            { "/dev/nvmap",           (m, o) => new NvMapDeviceFile(m, o)         },
++            { "/dev/nvhost-ctrl",     (m, o) => new NvHostCtrlDeviceFile(m, o)    },
++            { "/dev/nvhost-ctrl-gpu", (m, o) => new NvHostCtrlGpuDeviceFile(m, o) },
++            { "/dev/nvhost-as-gpu",   (m, o) => new NvHostAsGpuDeviceFile(m, o)   },
++            { "/dev/nvhost-gpu",      (m, o) => new NvHostGpuDeviceFile(m, o)     },
++            //{ "/dev/nvhost-msenc",    (m, o) => new NvHostChannelDeviceFile(m, o) },
++            { "/dev/nvhost-nvdec",    (m, o) => new NvHostChannelDeviceFile(m, o) },
++            //{ "/dev/nvhost-nvjpg",    (m, o) => new NvHostChannelDeviceFile(m, o) },
++            { "/dev/nvhost-vic",      (m, o) => new NvHostChannelDeviceFile(m, o) },
++            //{ "/dev/nvhost-display",  (m, o) => new NvHostChannelDeviceFile(m, o) },
++            { "/dev/nvhost-dbg-gpu",  (m, o) => new NvHostDbgGpuDeviceFile(m, o)  },
++            { "/dev/nvhost-prof-gpu", (m, o) => new NvHostProfGpuDeviceFile(m, o) },
+         };
+ 
+         private IVirtualMemoryManager _clientMemory;
+@@ -69,12 +68,9 @@ namespace Ryujinx.Horizon.Services.Nv.Ipc
+                 return NvInnerResult.NotSupported;
+             }
+ 
+-            if (_deviceFileRegistry.TryGetValue(path, out Type deviceFileClass))
++            if (_deviceFileRegistry.TryGetValue(path, out Func<IVirtualMemoryManager, ulong, NvDeviceFile> createDeviceFile))
+             {
+-                ConstructorInfo constructor = deviceFileClass.GetConstructor([typeof(IVirtualMemoryManager), typeof(ulong)
+-                ]);
+-
+-                NvDeviceFile deviceFile = (NvDeviceFile)constructor.Invoke([_clientMemory, _owner]);
++                NvDeviceFile deviceFile = createDeviceFile(_clientMemory, _owner);
+ 
+                 deviceFile.Path = path;
+ 
+diff --git a/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs b/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
+index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..c60f14ece1520536cdded243e4e00f290d19fdc8 100644
+--- a/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
++++ b/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
+@@ -124,7 +124,7 @@ namespace Ryujinx.Horizon.Services.NvnFlinger
+         private void UpdateSwapInterval(int swapInterval)
+         {
+             _swapInterval = swapInterval;
+-            _device.Gpu.Window.SetUnboundedPresentMode(_swapInterval == 0);
++            Device.Current.Gpu.Window.SetUnboundedPresentMode(_swapInterval == 0);
+ 
+             // If the swap interval is 0, Game VSync is disabled.
+             if (_swapInterval == 0)
+diff --git a/src/Ryujinx.Horizon/Services/ServiceTable.cs b/src/Ryujinx.Horizon/Services/ServiceTable.cs
+index 5c864d7616b340b2d98a6717b6aba6c3c3f04008..1c15130c33bfad551bd6ecad757a3b12e32391dc 100644
+--- a/src/Ryujinx.Horizon/Services/ServiceTable.cs
++++ b/src/Ryujinx.Horizon/Services/ServiceTable.cs
+@@ -162,6 +162,7 @@ namespace Ryujinx.Horizon.Services
+                 FetchEntries();
+             }
+             
++            _smReadyEvent.Reset();
+             _kernelServicesReadyEvent.Reset();
+             _bootServicesReadyEvent.Reset();
+             _servicesReadyEvent.Reset();
+diff --git a/src/Ryujinx.Input.Native/NativeGamepad.cs b/src/Ryujinx.Input.Native/NativeGamepad.cs
+index 8d052482bd225f5ef3ea89aafcecc470a0ddcbca..9c0bc74511af3d45483101f55b430b18e59605ef 100644
+--- a/src/Ryujinx.Input.Native/NativeGamepad.cs
++++ b/src/Ryujinx.Input.Native/NativeGamepad.cs
+@@ -195,7 +195,7 @@ namespace Ryujinx.Input.Native
+             }
+         }
+ 
+-        public void Rumble(float lowFrequency, float highFrequency, uint durationMs)
++        public bool Rumble(float lowFrequency, float highFrequency, uint durationMs)
+         {
+             Rumble(new RumbleData
+             {
+@@ -211,6 +211,14 @@ namespace Ryujinx.Input.Native
+                 RightAmplitudeHigh = highFrequency,
+                 RightFrequencyHigh = 320f,
+             });
++            return true;
++        }
++
++        public bool HDRumble(Ryujinx.Horizon.Sdk.Hid.Types.Vibration.VibrationValue left, Ryujinx.Horizon.Sdk.Hid.Types.Vibration.VibrationValue right)
++        {
++            Rumble(new GamepadVibrationValue(left.AmplitudeLow, left.FrequencyLow, left.AmplitudeHigh, left.FrequencyHigh),
++                   new GamepadVibrationValue(right.AmplitudeLow, right.FrequencyLow, right.AmplitudeHigh, right.FrequencyHigh), uint.MaxValue);
++            return true;
+         }
+ 
+         public void Rumble(GamepadVibrationValue leftVibration, GamepadVibrationValue rightVibration, uint durationMs)
+diff --git a/src/Ryujinx.Input/HLE/NpadController.cs b/src/Ryujinx.Input/HLE/NpadController.cs
+index e030cfa6ef1be474159638199f0e26dd82e952be..d2df5f7b1aa0843c7d3eac670d1938c2740df7a5 100644
+--- a/src/Ryujinx.Input/HLE/NpadController.cs
++++ b/src/Ryujinx.Input/HLE/NpadController.cs
+@@ -390,7 +390,7 @@ namespace Ryujinx.Input.HLE
+ 
+         private void UpdateMotionInput(MotionConfigController motionConfig)
+         {
+-            if (motionConfig == null)
++            if (motionConfig == null || !motionConfig.EnableMotion)
+             {
+                 _leftMotionInput = null;
+                 _rightMotionInput = null;
+diff --git a/src/Ryujinx.Input/HLE/NpadManager.cs b/src/Ryujinx.Input/HLE/NpadManager.cs
+index a44a9241be9fbfe4e6cfe93f0012cbb9fa2100c9..0d8ba1f44e82fd20b22cc0ed9cc1f37e839f7552 100644
+--- a/src/Ryujinx.Input/HLE/NpadManager.cs
++++ b/src/Ryujinx.Input/HLE/NpadManager.cs
+@@ -76,7 +76,7 @@ namespace Ryujinx.Input.HLE
+                     }
+                 }
+ 
+-                HidService.HidImpl.RefreshInputConfig(validInputs);
++                HidService.HidImpl?.RefreshInputConfig(validInputs);
+             }
+         }
+ 
+@@ -243,7 +243,7 @@ namespace Ryujinx.Input.HLE
+                 _enableKeyboard = enableKeyboard;
+                 _enableMouse = enableMouse;
+ 
+-                HidService.HidImpl.RefreshInputConfig(validInputs);
++                HidService.HidImpl?.RefreshInputConfig(validInputs);
+             }
+         }
+ 
+@@ -385,6 +385,12 @@ namespace Ryujinx.Input.HLE
+ 
+         public void Update(float aspectRatio = 1)
+         {
++            // The service only exists while a game runs, and goes away before the last input update does.
++            if (HidService.HidImpl is not { } hid)
++            {
++                return;
++            }
++
+             lock (_lock)
+             {
+                 _hleInputStates.Clear();
+@@ -409,11 +415,11 @@ namespace Ryujinx.Input.HLE
+ 
+                         controller.UpdateUserConfiguration(inputConfig);
+                         controller.Update();
+-                        controller.UpdateRumble(HidService.HidImpl.Npads.GetRumbleQueue(playerIndex));
++                        controller.UpdateRumble(hid.Npads.GetRumbleQueue(playerIndex));
+ 
+                         inputState = controller.GetHLEInputState();
+ 
+-                        inputState.Buttons |= HidService.HidImpl.UpdateStickButtons(inputState.LStick, inputState.RStick);
++                        inputState.Buttons |= hid.UpdateStickButtons(inputState.LStick, inputState.RStick);
+ 
+                         isJoyconPair = inputConfig.ControllerType == ControllerType.JoyconPair;
+ 
+@@ -446,12 +452,12 @@ namespace Ryujinx.Input.HLE
+                     hleKeyboardInput = NpadController.GetHLEKeyboardInput(_keyboardDriver);
+                 }
+ 
+-                HidService.HidImpl.Npads.Update(_hleInputStates);
+-                HidService.HidImpl.Npads.UpdateSixAxis(_hleMotionStates);
++                hid.Npads.Update(_hleInputStates);
++                hid.Npads.UpdateSixAxis(_hleMotionStates);
+ 
+                 if (hleKeyboardInput.HasValue)
+                 {
+-                    HidService.HidImpl.Keyboard.Update(hleKeyboardInput.Value);
++                    hid.Keyboard.Update(hleKeyboardInput.Value);
+                 }
+ 
+                 if (_enableMouse)
+@@ -489,13 +495,13 @@ namespace Ryujinx.Input.HLE
+ 
+                     Vector2 position = IMouse.GetScreenPosition(mouseInput.Position, mouse.ClientSize, aspectRatio);
+ 
+-                    HidService.HidImpl.Mouse.Update((int)position.X, (int)position.Y, buttons, (int)mouseInput.Scroll.X, (int)mouseInput.Scroll.Y, true);
++                    hid.Mouse.Update((int)position.X, (int)position.Y, buttons, (int)mouseInput.Scroll.X, (int)mouseInput.Scroll.Y, true);
+                     
+                     ArrayPool<bool>.Shared.Return(mouseInput.ButtonState);
+                 }
+                 else
+                 {
+-                    HidService.HidImpl.Mouse.Update(0, 0);
++                    hid.Mouse.Update(0, 0);
+                 }
+ 
+                 Switch.Current.TamperMachine.UpdateInput(_hleInputStates);
+diff --git a/src/Ryujinx.Input/HLE/TouchScreenManager.cs b/src/Ryujinx.Input/HLE/TouchScreenManager.cs
+index 76e319833679e494cc7a8822c0b6fdcc12892e3a..0a1f9ecdd890c683ced5a02f249578b32b58f688 100644
+--- a/src/Ryujinx.Input/HLE/TouchScreenManager.cs
++++ b/src/Ryujinx.Input/HLE/TouchScreenManager.cs
+@@ -21,6 +21,11 @@ namespace Ryujinx.Input.HLE
+ 
+         public bool Update(bool isFocused, bool isClicking = false, float aspectRatio = 0)
+         {
++            if (HidService.HidImpl?.Touchscreen is not { } touchscreen)
++            {
++                return false;
++            }
++
+             if (!isFocused || (!_wasClicking && !isClicking))
+             {
+                 // In case we lost focus, send the end touch.
+@@ -42,13 +47,13 @@ namespace Ryujinx.Input.HLE
+                         Angle = 90,
+                     };
+ 
+-                    HidService.HidImpl.Touchscreen.Update(currentPoint);
++                    touchscreen.Update(currentPoint);
+ 
+                 }
+ 
+                 _wasClicking = false;
+ 
+-                HidService.HidImpl.Touchscreen.Update();
++                touchscreen.Update();
+ 
+                 return false;
+             }
+@@ -82,7 +87,7 @@ namespace Ryujinx.Input.HLE
+                     Angle = 90,
+                 };
+ 
+-                HidService.HidImpl.Touchscreen.Update(currentPoint);
++                touchscreen.Update(currentPoint);
+ 
+                 _wasClicking = isClicking;
+ 
+@@ -95,6 +100,11 @@ namespace Ryujinx.Input.HLE
+ 
+         public bool UpdateMultiTouch(ITouchScreen touchScreen, bool isFocused)
+         {
++            if (HidService.HidImpl?.Touchscreen is not { } touchscreen)
++            {
++                return false;
++            }
++
+             if (!isFocused)
+             {
+                 // Send end touch for all previous touche
+@@ -113,11 +123,11 @@ namespace Ryujinx.Input.HLE
+                             Angle = 90,
+                         });
+                     }
+-                    _device.Hid.Touchscreen.Update(endPoints.ToArray());
++                    touchscreen.Update(endPoints.ToArray());
+                     _previousTouchPositions.Clear();
+                 }
+ 
+-                _device.Hid.Touchscreen.Update();
++                touchscreen.Update();
+                 return false;
+             }
+ 
+@@ -142,11 +152,11 @@ namespace Ryujinx.Input.HLE
+                             Angle = 90,
+                         });
+                     }
+-                    _device.Hid.Touchscreen.Update(endPoints.ToArray());
++                    touchscreen.Update(endPoints.ToArray());
+                     _previousTouchPositions.Clear();
+                 }
+ 
+-                _device.Hid.Touchscreen.Update();
++                touchscreen.Update();
+                 return false;
+             }
+ 
+@@ -204,7 +214,7 @@ namespace Ryujinx.Input.HLE
+                 _previousTouchPositions.Remove(touchId);
+             }
+ 
+-            _device.Hid.Touchscreen.Update(touchPoints.ToArray());
++            touchscreen.Update(touchPoints.ToArray());
+ 
+             return touchPoints.Count > 0;
+         }
+diff --git a/src/Ryujinx.Library/Avatar/AvatarLoader.cs b/src/Ryujinx.Library/Avatar/AvatarLoader.cs
+index 0df08f1418391e792363f66c7257e9b0ca441f51..5531e0e5ac3634082d337de60f9568f72f959694 100644
+--- a/src/Ryujinx.Library/Avatar/AvatarLoader.cs
++++ b/src/Ryujinx.Library/Avatar/AvatarLoader.cs
+@@ -11,7 +11,8 @@ using System.Collections.Generic;
+ using System.IO;
+ using System.Buffers.Binary;
+ using System.Runtime.InteropServices;
+-using Ryujinx.HLE.FileSystem;
++using Ryujinx.Horizon.Sdk.Fssrv.Impl;
++using Ryujinx.Horizon.Sdk.Ncm.Impl;
+ 
+ namespace Ryujinx.Library
+ {
+@@ -21,7 +22,7 @@ namespace Ryujinx.Library
+         {
+             var avatarDict = new Dictionary<string, byte[]>();
+ 
+-            string contentPath = contentManager.GetInstalledContentPath(0x010000000000080A, StorageId.BuiltInSystem, NcaContentType.Data);
++            string contentPath = contentManager.GetInstalledContentPath(0x010000000000080A, Ryujinx.Horizon.Sdk.Ncm.Types.StorageId.BuiltInSystem, NcaContentType.Data);
+             string avatarPath = VirtualFileSystem.SwitchPathToSystemPath(contentPath);
+ 
+             if (string.IsNullOrWhiteSpace(avatarPath))
+diff --git a/src/Ryujinx.Library/GameInfo.cs b/src/Ryujinx.Library/GameInfo.cs
+index 7b7dfbd6756ce320a796bb549b4deb7b9d4c23fb..b410f4a02bb32c84f867c881fe5918d7453a66bd 100644
+--- a/src/Ryujinx.Library/GameInfo.cs
++++ b/src/Ryujinx.Library/GameInfo.cs
+@@ -8,8 +8,10 @@ using LibHac.Tools.Fs;
+ using LibHac.Tools.FsSystem;
+ using LibHac.Tools.FsSystem.NcaUtils;
+ using Ryujinx.Common.Logging;
+-using Ryujinx.HLE.FileSystem;
+-using Ryujinx.HLE.HOS.SystemState;
++using Ryujinx.Horizon.Sdk.Fssrv.Impl;
++using Ryujinx.Horizon.Sdk.Ncm.Impl;
++using TitleLanguage = Ryujinx.Horizon.Sdk.Ns.Types.TitleLanguage;
++using Language = Ryujinx.Horizon.Sdk.Settings.Types.Language;
+ using System;
+ using System.IO;
+ using System.Runtime.InteropServices;
+diff --git a/src/Ryujinx.Library/Library.cs b/src/Ryujinx.Library/Library.cs
+index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a501945fcc994804832e2e61120b431d7371e1ac 100644
+--- a/src/Ryujinx.Library/Library.cs
++++ b/src/Ryujinx.Library/Library.cs
+@@ -21,9 +21,11 @@ using Ryujinx.Graphics.OpenGL;
+ using Ryujinx.Graphics.Vulkan;
+ using Ryujinx.Graphics.Vulkan.MoltenVK;
+ using Ryujinx.HLE;
+-using Ryujinx.HLE.FileSystem;
++using Ryujinx.Horizon.Sdk.Fssrv.Impl;
++using Ryujinx.Horizon.Sdk.Ncm.Impl;
+ using Ryujinx.HLE.HOS;
+-using Ryujinx.HLE.HOS.Services.Account.Acc;
++using Ryujinx.Horizon.Sdk.Account.Impl;
++using Ryujinx.Horizon.Sdk.Account.Types;
+ using Ryujinx.Input;
+ using Ryujinx.Input.HLE;
+ using Ryujinx.Input.SDL3;
+@@ -41,8 +43,8 @@ using System.Text.Json;
+ using System.Threading;
+ using ConfigGamepadInputId = Ryujinx.Common.Configuration.Hid.Controller.GamepadInputId;
+ using ConfigStickInputId = Ryujinx.Common.Configuration.Hid.Controller.StickInputId;
+-using Key = Ryujinx.Common.Configuration.Hid.Key;
+-using Ryujinx.HLE.HOS.SystemState;
++using Key = Ryujinx.Common.Configuration.Hid.PhysicalKey;
++using Ryujinx.Horizon.Sdk.Settings.Types;
+ using LibHac.Account;
+ using LibHac.Common.Keys;
+ using LibHac.Common;
+@@ -66,17 +68,30 @@ using System.Linq;
+ using System.Threading.Tasks;
+ using Ryujinx.Common.Callbacks;
+ using Ryujinx.Input.Native;
+-using Ryujinx.HLE.Utilities;
++using Ryujinx.Horizon.Common;
++using Ryujinx.Horizon.Kernel.Memory;
++using Ryujinx.Horizon.Sdk.Am;
++using Ryujinx.Horizon.Services.Account;
++using Ryujinx.Horizon.Services.AppletManager;
++using Ryujinx.Horizon.Services.Ncm;
+ 
+ namespace Ryujinx.Library 
+ {
+     class Library
+     {
+         private static VirtualFileSystem _virtualFileSystem;
+-        private static ContentManager _contentManager;
+-        private static AccountManager _accountManager;
+-        private static LibHacHorizonManager _libHacHorizonManager;
+-        private static UserChannelPersistence _userChannelPersistence;
++        // The engine owns these since Ryubing 1.4; these names keep the rest of this file unchanged.
++        private static ContentManager _contentManager => NcmService.ContentManager;
++        private static AccountManager _accountManager
++        {
++            get => AccountService.AccountManager;
++            set => AccountService.AccountManager = value;
++        }
++        private static UserChannelPersistence _userChannelPersistence
++        {
++            get => AmService.UserChannelPersistence;
++            set => AmService.UserChannelPersistence = value;
++        }
+         private static InputManager _inputManager;
+         private static Switch _emulationContext;
+         private static WindowBase _window;
+@@ -117,26 +132,22 @@ namespace Ryujinx.Library
+ 
+             if (_virtualFileSystem == null)
+             {
+-                _virtualFileSystem = VirtualFileSystem.CreateInstance();
++                _virtualFileSystem = VirtualFileSystem.CreateInstance(new ModLoader());
+             }
+ 
+-            if (_libHacHorizonManager == null)
++            if (LibHacHorizonManager.RyujinxClient == null)
+             {
+-                _libHacHorizonManager = new LibHacHorizonManager();
+-                _libHacHorizonManager.InitializeFsServer(_virtualFileSystem);
+-                _libHacHorizonManager.InitializeArpServer();
+-                _libHacHorizonManager.InitializeBcatServer();
+-                _libHacHorizonManager.InitializeSystemClients();
++                LibHacHorizonManager.Initialize(_virtualFileSystem);
+             }
+ 
+             if (_contentManager == null)
+             {
+-                _contentManager = new ContentManager(_virtualFileSystem);
++                NcmService.InitContentManager(_virtualFileSystem);
+             }
+             
+             if (_accountManager == null)
+             {
+-                _accountManager = new AccountManager(_libHacHorizonManager.RyujinxClient);
++                _accountManager = new AccountManager(LibHacHorizonManager.RyujinxClient);
+             }
+ 
+             // :3
+@@ -202,7 +213,7 @@ namespace Ryujinx.Library
+         {
+             if (_emulationContext != null && _emulationContext.System != null)
+             {
+-                _emulationContext.System.TogglePauseEmulation(shouldPause);
++                _emulationContext.TogglePauseEmulation(shouldPause);
+             }
+         }
+ 
+@@ -334,7 +345,7 @@ namespace Ryujinx.Library
+             saveDataId = default;
+             error = null;
+ 
+-            var horizonClient = _libHacHorizonManager.RyujinxClient;
++            var horizonClient = LibHacHorizonManager.RyujinxClient;
+ 
+             LibHac.Result result = horizonClient.Fs.FindSaveDataWithFilter(out SaveDataInfo saveDataInfo, SaveDataSpaceId.User, in filter);
+ 
+@@ -348,7 +359,7 @@ namespace Ryujinx.Library
+                 control.UserAccountSaveDataSize = 0x4000;
+                 control.UserAccountSaveDataJournalSize = 0x4000;
+ 
+-                Uid user = _accountManager.LastOpenedUser.UserId.ToLibHacUid();
++                LibHac.Account.Uid user = _accountManager.LastOpenedUser.UserId.ToLibHacUid();
+ 
+                 result = horizonClient.Fs.EnsureApplicationSaveData(out _, new LibHac.Ncm.ApplicationId(titleId), in control, in user);
+ 
+@@ -396,7 +407,7 @@ namespace Ryujinx.Library
+         {
+             string name = Marshal.PtrToStringAnsi(userId);
+ 
+-            HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
++            Ryujinx.Horizon.Sdk.Account.Types.Uid userIdObj = new(name);
+             _accountManager.DeleteUser(userIdObj);
+         }
+ 
+@@ -405,7 +416,7 @@ namespace Ryujinx.Library
+         {
+             string name = Marshal.PtrToStringAnsi(userId);
+ 
+-            HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
++            Ryujinx.Horizon.Sdk.Account.Types.Uid userIdObj = new(name);
+             _accountManager.OpenUser(userIdObj);
+         }
+ 
+@@ -414,7 +425,7 @@ namespace Ryujinx.Library
+         {
+             string name = Marshal.PtrToStringAnsi(userId);
+ 
+-            HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
++            Ryujinx.Horizon.Sdk.Account.Types.Uid userIdObj = new(name);
+             _accountManager.OpenUser(userIdObj);
+         }
+ 
+@@ -503,7 +514,7 @@ namespace Ryujinx.Library
+ 
+             try
+             {
+-                _virtualFileSystem ??= VirtualFileSystem.CreateInstance();
++                _virtualFileSystem ??= VirtualFileSystem.CreateInstance(new ModLoader());
+ 
+                 using IFileSystem pfs = PartitionFileSystemUtils.OpenApplicationFileSystem(containerPath, _virtualFileSystem);
+                 _virtualFileSystem.ImportTickets(pfs);
+@@ -900,13 +911,9 @@ namespace Ryujinx.Library
+         
+         static void Load(Options option)
+         {
+-            _libHacHorizonManager = new LibHacHorizonManager();
+-            _libHacHorizonManager.InitializeFsServer(_virtualFileSystem);
+-            _libHacHorizonManager.InitializeArpServer();
+-            _libHacHorizonManager.InitializeBcatServer();
+-            _libHacHorizonManager.InitializeSystemClients();
++            LibHacHorizonManager.Initialize(_virtualFileSystem);
+ 
+-            _accountManager = new AccountManager(_libHacHorizonManager.RyujinxClient, option.UserProfile);
++            _accountManager = new AccountManager(LibHacHorizonManager.RyujinxClient, option.UserProfile);
+             _userChannelPersistence = new UserChannelPersistence();
+ 
+             GraphicsConfig.EnableMacroJit = false;
+@@ -1023,48 +1030,48 @@ namespace Ryujinx.Library
+             else
+                 appleHV = options.UseHypervisor;
+ 
+-            var configuration = new HleConfiguration(
++            var deviceConfig = new DeviceConfig(
+                 MemoryConfiguration.MemoryConfiguration4GiB,
++                options.MemoryManagerMode,
++                !options.DisablePTC,
++                false, // GDB stub
++                0,
++                appleHV,
++                !options.DisableFsIntegrityChecks ? IntegrityCheckLevel.ErrorOnInvalid : IntegrityCheckLevel.None,
++                options.EnableInternetAccess,
++                options.ldnMitm ? MultiplayerMode.LdnMitm : MultiplayerMode.Disabled,
++                string.Empty, // Server
++                options.SystemTimeZone,
++                options.SystemTimeOffset,
+                 options.SystemLanguage,
+                 options.SystemRegion,
+-                options.DisableVSync ? Ryujinx.Common.Configuration.VSyncMode.Unbounded : options.VSyncMode,
+                 !options.DisableDockedMode,
+-                !options.DisablePTC,
+-                ITickSource.RealityTickScalar,
+-                options.EnableInternetAccess,
+-                !options.DisableFsIntegrityChecks ? IntegrityCheckLevel.ErrorOnInvalid : IntegrityCheckLevel.None,
+                 options.FsGlobalAccessLogMode,
+-                options.SystemTimeOffset,
+-                options.SystemTimeZone,
+-                options.MemoryManagerMode,
++                new DirtyHacks(Array.Empty<ulong>()));
++
++            var horizonConfig = new HorizonConfig(
+                 options.IgnoreMissingServices,
+-                options.AspectRatio,
+-                options.AudioVolume,
+-                appleHV,
++                false, // Suspend for a debugger
+                 options.MultiplayerLanInterfaceId,
+-                options.ldnMitm ? MultiplayerMode.LdnMitm : MultiplayerMode.Disabled,
+-                false, // MultiplayerDisableP2p
+                 string.Empty, // Passphrase
+-                string.Empty, // Server
+-                false,
+-                0,
+-                false,
+-                options.CustomVSyncInterval
+-            ).ConfigureMultiplayerLanInterface(
+-                options.MultiplayerLanInterfaceAddress,
+-                options.MultiplayerLanInterfaceSubnetMask
+-            ).Configure(
++                false, // MultiplayerDisableP2P
++                options.AspectRatio,
++                options.DisableVSync ? Ryujinx.Common.Configuration.VSyncMode.Unbounded : options.VSyncMode,
++                options.CustomVSyncInterval,
++                TickSource.RealityTickScalar,
++                options.AudioVolume)
++            {
++                MultiplayerLanInterfaceAddress = options.MultiplayerLanInterfaceAddress,
++                MultiplayerLanInterfaceSubnetMask = options.MultiplayerLanInterfaceSubnetMask,
++            };
++
++            return new Switch(
++                deviceConfig,
++                horizonConfig,
+                 _virtualFileSystem,
+-                _libHacHorizonManager,
+-                _contentManager,
+-                _accountManager,
+-                _userChannelPersistence,
+                 renderer,
+-                new AppleHardwareDeviceDriver(),
+-                window
+-            );
+-
+-            return new Switch(configuration);
++                window,
++                new AppleHardwareDeviceDriver());
+         }
+         
+         private static void SetupProgressHandler()
+@@ -1150,13 +1157,13 @@ namespace Ryujinx.Library
+ 
+             _emulationContext = InitializeEmulationContext(window, renderer, options);
+ 
+-            SystemVersion firmwareVersion = _contentManager.GetCurrentFirmwareVersion();
++            Ryujinx.Horizon.Sdk.Ncm.Types.SystemVersion firmwareVersion = _contentManager.GetCurrentFirmwareVersion();
+             Logger.Notice.Print(LogClass.Application, $"Using Firmware Version: {firmwareVersion?.VersionString}");
+ 
+             if (path.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+             {
+                 ulong id = Convert.ToUInt64(path, 16);
+-                string contentPath = _contentManager.GetInstalledContentPath(id, StorageId.BuiltInSystem, NcaContentType.Program);
++                string contentPath = _contentManager.GetInstalledContentPath(id, Ryujinx.Horizon.Sdk.Ncm.Types.StorageId.BuiltInSystem, NcaContentType.Program);
+                 path = contentPath;
+             }
+ 
+@@ -1242,7 +1249,7 @@ namespace Ryujinx.Library
+         public static GameInfoNative GetGameInfoNative(int descriptor, nint extensionPtr)
+         {
+             if (_virtualFileSystem == null)
+-                _virtualFileSystem = VirtualFileSystem.CreateInstance();
++                _virtualFileSystem = VirtualFileSystem.CreateInstance(new ModLoader());
+ 
+             var extension = Marshal.PtrToStringAnsi(extensionPtr);
+             var stream = OpenFile(descriptor);
+diff --git a/src/Ryujinx.Library/Native/NativeMouse.cs b/src/Ryujinx.Library/Native/NativeMouse.cs
+index 9dd722977e2b54beba7a72a824126c3fb6203394..5a5bd866dbdb0018dec4a1dfda3671ba66d3e5fe 100644
+--- a/src/Ryujinx.Library/Native/NativeMouse.cs
++++ b/src/Ryujinx.Library/Native/NativeMouse.cs
+@@ -68,7 +68,9 @@ namespace Ryujinx.Library
+             throw new NotImplementedException();
+         }
+ 
+-        public void Rumble(float lowFrequency, float highFrequency, uint durationMs)
++        public bool HDRumble(Ryujinx.Horizon.Sdk.Hid.Types.Vibration.VibrationValue left, Ryujinx.Horizon.Sdk.Hid.Types.Vibration.VibrationValue right) => false;
++
++        public bool Rumble(float lowFrequency, float highFrequency, uint durationMs)
+         {
+             throw new NotImplementedException();
+         }
+diff --git a/src/Ryujinx.Library/Options.cs b/src/Ryujinx.Library/Options.cs
+index 7492580d32275e13db47b27c3423f6062ddd2842..3f6c137cb23b429d22a40f9e9fe9bc34bb1f87fe 100644
+--- a/src/Ryujinx.Library/Options.cs
++++ b/src/Ryujinx.Library/Options.cs
+@@ -1,6 +1,7 @@
+ using CommandLine;
+ using Ryujinx.Common.Configuration;
+-using Ryujinx.HLE.HOS.SystemState;
++using RegionCode = Ryujinx.Horizon.Sdk.Settings.Types.RegionCode;
++using SystemLanguage = Ryujinx.Horizon.Sdk.Settings.Types.Language;
+ 
+ namespace Ryujinx.Library
+ {
+diff --git a/src/Ryujinx.Library/Ryujinx.Library.csproj b/src/Ryujinx.Library/Ryujinx.Library.csproj
+index 673c13b5b4ebe895be2fc57646bc39fa91bf0d45..198bb60d67e7d56d13de396904ce7386389ea09a 100644
+--- a/src/Ryujinx.Library/Ryujinx.Library.csproj
++++ b/src/Ryujinx.Library/Ryujinx.Library.csproj
+@@ -130,7 +130,7 @@
+ 
+   <ItemGroup>
+     <PackageReference Include="CommandLineParser" />
+-    <PackageReference Include="Ryujinx.Graphics.Vulkan.Dependencies.MoltenVK" Condition="'$(RuntimeIdentifier)' != 'linux-x64' AND '$(RuntimeIdentifier)' != 'linux-arm64' AND '$(RuntimeIdentifier)' != 'win-x64'" />
++    <PackageReference Include="Ryujinx.Graphics.Vulkan.MoltenVK" Condition="'$(RuntimeIdentifier)' != 'linux-x64' AND '$(RuntimeIdentifier)' != 'linux-arm64' AND '$(RuntimeIdentifier)' != 'win-x64'" />
+   </ItemGroup>
+ 
+   <ItemGroup>
+diff --git a/src/Ryujinx.Library/SystemNative/Language.cs b/src/Ryujinx.Library/SystemNative/Language.cs
+index d2a6d87002a31b6bfc35cbcd5b203951bab5e69a..4e57f2e31eb9ffb68a45c2abf04b7f6afd76154d 100644
+--- a/src/Ryujinx.Library/SystemNative/Language.cs
++++ b/src/Ryujinx.Library/SystemNative/Language.cs
+@@ -1,4 +1,4 @@
+-using Ryujinx.HLE.HOS.SystemState;
++using Ryujinx.Horizon.Sdk.Settings.Types;
+ using System.Text.Json.Serialization;
+ 
+ namespace Ryujinx.Library.SystemNative
+diff --git a/src/Ryujinx.Library/SystemNative/Region.cs b/src/Ryujinx.Library/SystemNative/Region.cs
+index 4e17164a8f648478662d827af7feb33ae3c813d4..72f85a1aeab21651707bf9c4c755ea4d178bb9af 100644
+--- a/src/Ryujinx.Library/SystemNative/Region.cs
++++ b/src/Ryujinx.Library/SystemNative/Region.cs
+@@ -1,4 +1,4 @@
+-using Ryujinx.HLE.HOS.SystemState;
++using Ryujinx.Horizon.Sdk.Settings.Types;
+ using System.Text.Json.Serialization;
+ 
+ namespace Ryujinx.Library.SystemNative
+diff --git a/src/Ryujinx.Library/UnmanagedPassthrough.cs b/src/Ryujinx.Library/UnmanagedPassthrough.cs
+index e8b7ac41954eda2f28126d8dde611ed0969cf7c7..baeacfdbb02ef82c0b91cbcad32bf5485bf689b7 100644
+--- a/src/Ryujinx.Library/UnmanagedPassthrough.cs
++++ b/src/Ryujinx.Library/UnmanagedPassthrough.cs
+@@ -21,9 +21,11 @@ using Ryujinx.Graphics.OpenGL;
+ using Ryujinx.Graphics.Vulkan;
+ using Ryujinx.Graphics.Vulkan.MoltenVK;
+ using Ryujinx.HLE;
+-using Ryujinx.HLE.FileSystem;
++using Ryujinx.Horizon.Sdk.Fssrv.Impl;
++using Ryujinx.Horizon.Sdk.Ncm.Impl;
+ using Ryujinx.HLE.HOS;
+-using Ryujinx.HLE.HOS.Services.Account.Acc;
++using Ryujinx.Horizon.Sdk.Account.Impl;
++using Ryujinx.Horizon.Sdk.Account.Types;
+ using Ryujinx.Input;
+ using Ryujinx.Input.HLE;
+ using Ryujinx.Input.SDL3;
+@@ -42,7 +44,7 @@ using System.Threading;
+ using ConfigGamepadInputId = Ryujinx.Common.Configuration.Hid.Controller.GamepadInputId;
+ using ConfigStickInputId = Ryujinx.Common.Configuration.Hid.Controller.StickInputId;
+ using Key = Ryujinx.Common.Configuration.Hid.Key;
+-using Ryujinx.HLE.HOS.SystemState;
++using Ryujinx.Horizon.Sdk.Settings.Types;
+ using LibHac.Common.Keys;
+ using LibHac.Common;
+ using LibHac.Ns;
+diff --git a/src/Ryujinx.Library/Window/WindowBase.cs b/src/Ryujinx.Library/Window/WindowBase.cs
+index a64b53ecd0a82684aa745feacf2cd4c892c729ec..e96dd5c3dd72b0fec18c72d3c59dd28b750a4a83 100644
+--- a/src/Ryujinx.Library/Window/WindowBase.cs
++++ b/src/Ryujinx.Library/Window/WindowBase.cs
+@@ -6,8 +6,13 @@ using Ryujinx.Graphics.GAL;
+ using Ryujinx.Graphics.GAL.Multithreading;
+ using Ryujinx.Graphics.Gpu;
+ using Ryujinx.HLE.HOS.Applets;
+-using Ryujinx.HLE.HOS.Services.Account.Acc;
+-using Ryujinx.HLE.HOS.Services.Am.AppletOE.ApplicationProxyService.ApplicationProxy.Types;
++using Ryujinx.HLE.HOS.Applets.Controller;
++using Ryujinx.HLE.HOS.Applets.SoftwareKeyboard;
++using Ryujinx.Horizon.Sdk.Account.Impl;
++using Ryujinx.Horizon.Sdk.Account.Types;
++using Ryujinx.Horizon.Sdk.Am.Types;
++using Ryujinx.Horizon.Services.AppletManager;
++using Ryujinx.Horizon.Services.Hid;
+ using Ryujinx.HLE.UI;
+ using Ryujinx.Input;
+ using Ryujinx.Input.HLE;
+@@ -143,8 +148,7 @@ namespace Ryujinx.Library
+ 
+             Renderer = renderer;
+ 
+-            NpadManager.Initialize(device, inputConfigs, enableKeyboard, enableMouse);
+-            TouchScreenManager.Initialize(device);
++            NpadManager.Initialize(inputConfigs, enableKeyboard, enableMouse);
+         }
+ 
+         [UnmanagedCallersOnly(EntryPoint = "set_view_size")]
+@@ -255,7 +259,7 @@ namespace Ryujinx.Library
+                         /*
+                             Device.EnableDeviceVsync,
+                             dockedMode,
+-                            Device.Configuration.AspectRatio.ToText(),
++                            Device.System.Config.AspectRatio.ToText(),
+                             $"Game: {Device.Statistics.GetGameFrameRate():00.00} FPS ({Device.Statistics.GetGameFrameTime():00.00} ms)",
+                             $"FIFO: {Device.Statistics.GetFifoPercent():0.00} %",
+                             $"GPU: {_gpuDriverName}"));
+@@ -346,7 +350,7 @@ namespace Ryujinx.Library
+                 TouchScreenManager.Update(false);
+             }
+ 
+-            Device.Hid.DebugPad.Update();
++            HidService.HidImpl?.DebugPad.Update();
+ 
+             MouseDriver.UpdatePosition();
+ 
+@@ -492,14 +496,14 @@ namespace Ryujinx.Library
+             return new NativeDynamicTextInputHandler();
+         }
+ 
+-        public void ExecuteProgram(Switch device, ProgramSpecifyKind kind, ulong value)
++        public void ExecuteProgram(ProgramSpecifyKind kind, ulong value)
+         {
+-            device.Configuration.UserChannelPersistence.ExecuteProgram(kind, value);
++            AmService.UserChannelPersistence.ExecuteProgram(kind, value);
+ 
+             Exit();
+         }
+ 
+-        public Ryujinx.HLE.HOS.Services.Account.Acc.UserProfile ShowPlayerSelectDialog()
++        public UserProfile ShowPlayerSelectDialog()
+         {
+             return AccountSaveDataManager.GetLastUsedUser();
+         }

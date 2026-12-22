@@ -22,24 +22,49 @@ Manual. While a game runs, the in-game menu's **Resolution & Upscaler** entry
 changes render resolution and upscaler immediately and can save the choice
 to the game's or the global settings.
 
-The native MeloNX frontend and iOS platform changes are merged with the latest
-official Ryubing commit verified on 2026-11-08. Both inputs are immutable pins
-in `prepare.py`; the original supplied checkout remains untouched.
+The native MeloNX frontend and iOS platform changes are merged with Ryubing
+1.4.18 (`a33bbee`), the newest Ryubing source on 2026-12-22. Both inputs are
+immutable pins in `prepare.py`; the original supplied checkout remains untouched.
 
-Builds do not download from the upstream hosts. This repository's
-`upstream-pins` branch holds the three source trees that the merge needs
-(first parent MeloNX, second parent Ryubing, and their common ancestor), and
-`prepare.py` checks each tree hash before merging. A local cache with the
-original commits is used instead when present. `LocalPackages/` holds the
-`Ryujinx.LibHac` package, which is not on nuget.org; its SHA-512 is checked.
-To move a pin, rebuild `upstream-pins` from the new commits' trees and
-update the hashes in `prepare.py`.
+`prepare.py` assembles the app in three layers:
 
-The common ancestor makes updates ordinary three-way merges. Updating a pin
-requires reviewing changed conflicts and APIs, rebuilding and checking the
-result. It is not guaranteed to be plug-and-play. `resolutions.json` records the
-original conflict sides and the reviewed resolution; changed conflict contexts
-fail preparation rather than silently choosing a side.
+1. The automatic three-way merge of MeloNX and Ryubing. Ryubing's side wins
+   every conflict, and source files that Ryubing removed are dropped.
+2. `ryubing-port.patch`, which restores the MeloNX and iPhone behaviour that
+   layer 1 loses, on the 1.4 code layout, and fixes a few Ryubing defects.
+3. `overlay/` and the text edits in `prepare.py`: this app's own features.
+
+Every layer fails loudly when the code under it has changed.
+
+Builds do not download from the upstream hosts. Each Ryubing version has a branch
+in this repository, `upstream-pins-<version>`, that holds the source trees
+(parents: MeloNX, Ryubing, and their automatic merge). Trees are checked by hash.
+The older `upstream-pins` branch belongs to build 52 and earlier; keep it.
+`LocalPackages/` holds the `Ryujinx.LibHac` package, which is not on nuget.org;
+its SHA-512 is checked.
+
+### Updating Ryubing
+
+The source is `https://git.ryujinx.app/projects/Ryubing.git`. (`Ryubing/Canary.git`
+holds only the release downloads.) From this folder:
+
+1. `python update_ryubing.py start` fetches the newest source, lists the new
+   commits, merges and applies the patch in `ios/build/port`. Fix any conflict
+   it names there.
+2. `python update_ryubing.py save 1.4.19` (the new version) stores the patch
+   and the pins.
+3. `python -B prepare.py --offline` assembles the app. A "Patch context
+   changed" error names a text edit in `prepare.py` that must follow the new code.
+4. Compile `Ryujinx.Library`, then run `MemoryChecks` and `LifecycleChecks`
+   (from inside `ios/build/melonx`, whose `global.json` accepts any 10.0 SDK).
+5. When a build is wanted: `python update_ryubing.py pins`, push that branch
+   from `ios/build/melonx-merge.git` to this repository, put the new commit in
+   the workflow's cache key, then push the app branch.
+
+`LifecycleChecks` boots the real engine services without a game, keys or
+firmware, closes them again, and repeats that 34 times in one process while
+driving controllers, docked mode and pause from a thread outside the emulator, as
+the iPhone app does.
 
 The workflow `.github/workflows/melonx-ios.yml` builds the native engine using
 the official .NET mobile library workload and compiles MeloNX with Xcode 27.

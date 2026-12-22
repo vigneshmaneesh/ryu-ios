@@ -21,12 +21,12 @@ namespace Ryujinx.Common.Callbacks
             public int Result;
         }
 
-        public static unsafe bool Export(byte[] pixels, int width, int height, bool bgra = false,
+        public static unsafe bool Export(ReadOnlySpan<byte> pixels, int width, int height, bool bgra = false,
             bool flipX = false, bool flipY = false, string filePath = null)
         {
             long required = (long)width * height * 4;
             if (width <= 0 || height <= 0 || width > 8192 || height > 8192 ||
-                required > MaxImageBytes || pixels == null || pixels.Length < required)
+                required > MaxImageBytes || pixels.Length < required)
             {
                 return false;
             }

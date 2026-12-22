@@ -18,24 +18,29 @@ ROOT = HERE.parents[1]
 DEST = ROOT / 'ios/build/melonx'
 GIT = ROOT / 'ios/build/melonx-merge.git'
 MELO = '13700519f3abc4e6d7ed8a065b118b2cc59bcd67'
-RYU = 'a61a42681119bf15fe8f3297677ae48bda83e70f'
+RYU = 'a33bbeead07cfdfed54f5a18f72392c688d8e280'
 BASE = '69c22a744e14b2dcc5e2e1ee6f85d305a56a9403'
 # Shown in Settings > About. Raise RYU_APP_VERSION for owner-facing releases; the build number
 # is the CI run number. Update RYU_VERSION/RYU_BACKPORTS whenever RYU or the backports change.
 # Keep x.y.z: AppRootView compares Float(version), and a Float-parsable value such as '1.0' would
 # count as an upgrade and show the setup sheet again on existing installs.
 RYU_APP_VERSION = '1.0.0'
-RYU_VERSION = '1.3.352'
-RYU_BACKPORTS = 'fixes from Ryubing 1.3.356 (A32 compare, PTC 7032) and 1.4.11 (#217 cache storage, #221 DMA)'
-# Source trees of the three commits above. CI reads them from this repository's
-# upstream-pins branch, so builds never depend on the upstream hosts being reachable.
+RYU_VERSION = '1.4.18'
+RYU_BACKPORTS = ''
+# Source trees of the three commits above. CI reads them, and their merge, from this repository's
+# PINS_BRANCH, so builds never depend on the upstream hosts being reachable. Every Ryubing version has
+# a branch of its own, so an older app version can still be rebuilt. update_ryubing.py sets these.
 MELO_TREE = '82a29e6f593f6244869481e9a489b8d5154175fe'
-RYU_TREE = 'c63795966e68d2c790dbe05f5d61235648bfa5b7'
+RYU_TREE = '40d83975c8280d6d4bc2d4c49faab3bbbfd1b349'
 BASE_TREE = '17040761c16b5d7bf0d3e55d9334b139f2e1390d'
-PINS_REF = 'refs/pins/upstream'
 PINS_URL = (os.environ.get('GITHUB_SERVER_URL', 'https://github.com') + '/'
             + os.environ.get('GITHUB_REPOSITORY', 'vigneshmaneesh/ryu-ios') + '.git')
-DMA_CLASS_MERGED_SHA256 = 'ed8adb7e9605c365c414f65c02e887f16879172579dd27abe1fa359250fa1b35'
+# The automatic merge takes Ryubing's side of every conflict and drops the files Ryubing deleted.
+# PORT_PATCH then restores the MeloNX/iOS behaviour that this loses, on the 1.4 code layout.
+MERGED_TREE = 'abdfccfe36462a9164496026219c2e1844854f5b'
+PORT_PATCH = HERE / 'ryubing-port.patch'
+PINS_BRANCH = 'upstream-pins-' + RYU_VERSION
+PINS_REF = 'refs/pins/' + PINS_BRANCH
 LIBHAC_PACKAGE = HERE / 'LocalPackages/ryujinx.libhac.0.21.0-alpha.133.nupkg'
 LIBHAC_SHA512 = 'Yvuwdo+us8XvmxxNBXcrDelXXyzY6ceiaX/I72VM+RVL9ng0A994usncH3ERkIxhR+qnmI3S9OCORXoCqCgSzQ=='
 
@@ -54,8 +59,8 @@ def tree_of(rev):
     return result.stdout.decode().strip() if result.returncode == 0 else None
 
 def pinned_snapshot():
-    """The repository's upstream-pins branch: tip^1 has MeloNX's tree, tip^2 Ryubing's,
-    and their merge base the common ancestor's. Trees are verified by hash."""
+    """The repository's PINS_BRANCH: tip^1 has MeloNX's tree, tip^2 Ryubing's, tip^3 their automatic
+    merge, and their merge base the common ancestor's. Trees are verified by hash."""
     melo, ryu = PINS_REF + '^1', PINS_REF + '^2'
     if tree_of(melo) != MELO_TREE or tree_of(ryu) != RYU_TREE:
         return None
@@ -72,7 +77,7 @@ def pinned_sources(offline):
     # 2. The project's own snapshot of the same trees, fetched only from this GitHub repository.
     snapshot = pinned_snapshot()
     if snapshot is None and not offline:
-        git('fetch', '--no-tags', PINS_URL, '+refs/heads/upstream-pins:' + PINS_REF)
+        git('fetch', '--no-tags', PINS_URL, '+refs/heads/' + PINS_BRANCH + ':' + PINS_REF)
         snapshot = pinned_snapshot()
     if snapshot is None:
         raise RuntimeError('Pinned MeloNX/Ryubing sources are unavailable or do not match the expected trees')
@@ -342,7 +347,7 @@ enum RyuBuildInfo {{
             {
                 // Nothing reads the installed firmware's content entries until a game, the firmware
                 // version or an install does, so in a fresh session the avatar archive is not listed yet.
-                if (string.IsNullOrEmpty(_contentManager.GetInstalledContentPath(0x010000000000080A, StorageId.BuiltInSystem, NcaContentType.Data)))
+                if (string.IsNullOrEmpty(_contentManager.GetInstalledContentPath(0x010000000000080A, Ryujinx.Horizon.Sdk.Ncm.Types.StorageId.BuiltInSystem, NcaContentType.Data)))
                 {
                     _contentManager.LoadEntries();
                 }
@@ -366,19 +371,19 @@ enum RyuBuildInfo {{
                 Console.WriteLine($"[Profiles] Create failed: {error.Message}");
             }
         }''')
-    edit('src/Ryujinx.Library/Library.cs', '''            HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
+    edit('src/Ryujinx.Library/Library.cs', '''            Ryujinx.Horizon.Sdk.Account.Types.Uid userIdObj = new(name);
             _accountManager.DeleteUser(userIdObj);''', '''            try
             {
-                _accountManager.DeleteUser(new HLE.HOS.Services.Account.Acc.UserId(name));
+                _accountManager.DeleteUser(new Ryujinx.Horizon.Sdk.Account.Types.Uid(name));
             }
             catch (Exception error)
             {
                 Console.WriteLine($"[Profiles] Delete failed: {error.Message}");
             }''')
-    edit('src/Ryujinx.Library/Library.cs', '''            HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
+    edit('src/Ryujinx.Library/Library.cs', '''            Ryujinx.Horizon.Sdk.Account.Types.Uid userIdObj = new(name);
             _accountManager.CloseUser(userIdObj);''', '''            try
             {
-                _accountManager.CloseUser(new HLE.HOS.Services.Account.Acc.UserId(name));
+                _accountManager.CloseUser(new Ryujinx.Horizon.Sdk.Account.Types.Uid(name));
             }
             catch (Exception error)
             {
@@ -452,7 +457,7 @@ def apply_ldn_unicast_discovery(swift):
     are also sent as unicast to every address in the local subnet (at most a /24). Desktop ldn_mitm
     answers a unicast Scan to its sender and keeps any ScanResponse it receives, so no change is
     needed on the other side. Other platforms are unchanged."""
-    ldn = 'src/Ryujinx.HLE/HOS/Services/Ldn/UserServiceCreator/LdnMitm/'
+    ldn = 'src/Ryujinx.Horizon/Sdk/Ldn/LdnMitm/'
     edit(ldn + 'Proxy/LdnProxyUdpServer.cs', '''            OptionSendBufferSize = LanProtocol.TxBufferSizeMax;
 
             Start();''', '''            OptionSendBufferSize = LanProtocol.TxBufferSizeMax;
@@ -473,7 +478,7 @@ def apply_ldn_unicast_discovery(swift):
         /// server). Unreachable hosts are expected and skipped quietly.
         public int SendUnicast(IPEndPoint[] endpoints, byte[] data)
         {
-            Socket socket = Socket;
+            System.Net.Sockets.Socket socket = Socket;
             if (socket == null || !IsStarted)
             {
                 return 0;
@@ -750,84 +755,46 @@ struct IPv4NetworkInterface: Hashable {''')
          '            get: { ryujinxController.perSettings[titleId] ?? .perGameDefaults(from: ryujinxController.settings) },')
 
 
-def apply_ryubing_1411_backports():
-    """Game-relevant fixes from Ryubing 1.4.11 that the 1.3.352 pin lacks. 1.4.11 moved HLE
-    services into Ryujinx.Horizon (#214); these are ported to the pinned HLE layout instead.
-    #221 (DMA) lives in overlay/src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs."""
-    # #217: am IApplicationFunctions command 29, read from the running application's NACP.
-    # CMIF lays raw outputs out by ascending alignment: s32 at offset 0, s64 at offset 8.
-    edit('src/Ryujinx.HLE/HOS/Services/Am/AppletOE/ApplicationProxyService/ApplicationProxy/IApplicationFunctions.cs',
-         '''        [CommandCmif(30)]
-        // BeginBlockingHomeButtonShortAndLongPressed()''',
-         '''        [CommandCmif(29)] // 11.0.0+
-        // GetCacheStorageMax() -> (s32 index_max, s64 data_and_journal_size_max)
-        public ResultCode GetCacheStorageMax(ServiceCtx context)
-        {
-            ApplicationControlProperty nacp = context.Device.Processes.GetProcess(_pid).ApplicationControlProperties;
-
-            context.ResponseData.Write((int)nacp.CacheStorageIndexMax);
-            context.ResponseData.Write(0); // Padding
-            context.ResponseData.Write(nacp.CacheStorageDataAndJournalSizeMax);
-
-            return ResultCode.Success;
-        }
-
-        [CommandCmif(30)]
-        // BeginBlockingHomeButtonShortAndLongPressed()''')
-
 def verify_libhac_package():
     digest = hashlib.sha512(LIBHAC_PACKAGE.read_bytes()).digest()
     if base64.b64encode(digest).decode() != LIBHAC_SHA512:
         raise RuntimeError('Unexpected Ryujinx.LibHac package hash')
 
+def extract_merge(dest, tree, base, ryu):
+    """Writes the automatic merge to dest, without the source files that Ryubing removed."""
+    dest.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(git('archive', tree).stdout)) as archive:
+        archive.extractall(dest, filter='data')
+    removed = git('diff', '--no-renames', '--diff-filter=D', '--name-only', '-z', base, ryu).stdout.decode()
+    # Case-only renames look like deletions, but name a kept file on Windows and macOS.
+    kept = {name.lower() for name in git('ls-tree', '-r', '--name-only', '-z', ryu).stdout.decode().split('\0')}
+    for name in filter(None, removed.split('\0')):
+        if name.startswith('src/') and name.lower() not in kept:
+            (dest / name).unlink(missing_ok=True)
+
 def prepare(offline=False):
     if not GIT.exists():
         subprocess.run(['git', 'init', '--bare', str(GIT)], check=True)
     melo, ryu = pinned_sources(offline)
-    merge = git('merge-tree', '--write-tree', '--messages', melo, ryu, check=False)
-    if merge.returncode not in (0, 1):
-        raise RuntimeError(merge.stderr.decode())
-    tree = merge.stdout.decode().splitlines()[0]
+    # A tree is named by its content, so one that is present is the reviewed merge. Merging again
+    # could differ on another git version.
+    if tree_of(MERGED_TREE) is None:
+        merge = git('merge-tree', '--write-tree', '--messages', '-X', 'theirs', melo, ryu, check=False)
+        if merge.returncode not in (0, 1):
+            raise RuntimeError(merge.stderr.decode())
+        if merge.stdout.decode().splitlines()[0] != MERGED_TREE:
+            raise RuntimeError('The automatic merge changed; see update_ryubing.py')
     if DEST.exists():
         assert DEST.resolve().parent == (ROOT / 'ios/build').resolve()
         shutil.rmtree(DEST)
-    DEST.mkdir(parents=True)
-    with tarfile.open(fileobj=io.BytesIO(git('archive', tree).stdout)) as archive:
-        archive.extractall(DEST, filter='data')
-    resolutions = json.loads((HERE / 'resolutions.json').read_text(encoding='utf-8-sig'))
-    pattern = re.compile(r'^<<<<<<< [^\n]+\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]+\n', re.M | re.S)
-    for file in resolutions:
-        path = DEST / file['path']
-        source = path.read_text(encoding='utf-8-sig')
-        blocks = list(pattern.finditer(source))
-        if len(blocks) != len(file['blocks']):
-            raise RuntimeError('Conflict count changed: ' + file['path'])
-        for match, block in reversed(list(zip(blocks, file['blocks']))):
-            assert match[1] == block['ours'] and match[2] == block['theirs'], file['path']
-            source = source[:match.start()] + block['resolution'] + source[match.end():]
-        path.write_text(source, encoding='utf-8', newline='\n')
-    # The DmaClass.cs overlay is the merged file with Ryubing 1.4.11's #221 DMA fixes;
-    # refuse to replace a merged file it was not made from.
-    dma = DEST / 'src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs'
-    if hashlib.sha256(dma.read_bytes()).hexdigest() != DMA_CLASS_MERGED_SHA256:
-        raise RuntimeError('DmaClass.cs changed upstream; re-merge the Ryubing #221 overlay')
+    extract_merge(DEST, MERGED_TREE, git('merge-base', melo, ryu).stdout.decode().strip(), ryu)
+    # Outside any repository, so git resolves the patch paths against DEST alone.
+    subprocess.run(['git', 'apply', '--whitespace=nowarn', str(PORT_PATCH)], cwd=DEST, check=True,
+                   env={**os.environ, 'GIT_CEILING_DIRECTORIES': str(DEST.parent)})
     # Keep original archive/callback/native libraries; apply the focused JIT flow fix.
     overlay = HERE / 'overlay'
     if overlay.exists():
         shutil.copytree(overlay, DEST, dirs_exist_ok=True)
-    # Backport Ryubing 1.3.356's strict A32 single-precision comparison.
-    edit('src/ARMeilleure/Instructions/SoftFloat/SoftFloat32.cs',
-         '''public static float FPCompareLTFpscr(float value1, float value2, byte standardFpscr)
-        {
-            return FPCompareGEFpscrImpl(value2, value1, standardFpscr == 1);''',
-         '''public static float FPCompareLTFpscr(float value1, float value2, byte standardFpscr)
-        {
-            return FPCompareGTFpscrImpl(value2, value1, standardFpscr == 1);''')
-    # Reject cached translations produced before the comparison fix.
-    edit('src/ARMeilleure/Translation/PTC/Ptc.cs',
-         'private const uint InternalVersion = 7031;',
-         'private const uint InternalVersion = 7032;')
-    apply_ryubing_1411_backports()
     # Upstream moved sparse-table selection out of AddressTable.CreateForArm;
     # retain MeloNX's iOS restriction at both new call sites.
     for backend in ('Jit/JitCpuContext.cs', 'LightningJit/LightningJitCpuContext.cs'):
@@ -892,43 +859,6 @@ def prepare(offline=False):
         source = path.read_text(encoding='utf-8-sig')
         updated = source.replace('jitProvider(JITProvider.disabled)', 'jitProvider(JITProvider.stikdebug)')
         if updated != source: path.write_text(updated, encoding='utf-8', newline='\n')
-    edit('src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs',
-         'public TranslatorStubs(IAddressTable<ulong> functionTable, DualMappedNoWxCache dualMappedNoWxCache)',
-         'public TranslatorStubs(JitCache jitCache, IAddressTable<ulong> functionTable, DualMappedNoWxCache dualMappedNoWxCache)')
-    edit('src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs',
-         '            _functionTable = functionTable;\n            _dualMappedNoWxCache',
-         '            _jitCache = jitCache;\n            _functionTable = functionTable;\n            _dualMappedNoWxCache')
-    edit('src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs',
-         'if (_noWxCache == null || _dualMappedNoWxCache == null)',
-         'if (_noWxCache == null && _dualMappedNoWxCache == null)')
-    for name in ('INotificationServices', 'INotificationSystemEventAccessor'):
-        edit('src/Ryujinx.HLE/HOS/Services/Notification/' + name + '.cs',
-             'class ' + name + ' :', 'partial class ' + name + ' :')
-    # Upstream replaced this service with INotificationServices (same notif:s
-    # name); keeping both creates duplicate registration in the AOT generator.
-    (DEST / 'src/Ryujinx.HLE/HOS/Services/Notification/INotificationServicesForSystem.cs').unlink()
-    edit('src/Ryujinx.Input.Native/NativeGamepad.cs',
-         'public void Rumble(float lowFrequency, float highFrequency, uint durationMs)',
-         'public bool Rumble(float lowFrequency, float highFrequency, uint durationMs)')
-    edit('src/Ryujinx.Input.Native/NativeGamepad.cs',
-         '        public void Rumble(GamepadVibrationValue',
-         '''        public bool HDRumble(Ryujinx.HLE.HOS.Services.Hid.VibrationValue left, Ryujinx.HLE.HOS.Services.Hid.VibrationValue right)
-        {
-            Rumble(new GamepadVibrationValue(left.AmplitudeLow, left.FrequencyLow, left.AmplitudeHigh, left.FrequencyHigh),
-                   new GamepadVibrationValue(right.AmplitudeLow, right.FrequencyLow, right.AmplitudeHigh, right.FrequencyHigh), uint.MaxValue);
-            return true;
-        }
-
-        public void Rumble(GamepadVibrationValue''')
-    edit('src/Ryujinx.Input.Native/NativeGamepad.cs',
-         'RightFrequencyHigh = 320f,\n            });',
-         'RightFrequencyHigh = 320f,\n            });\n            return true;')
-    edit('src/Ryujinx.Library/Native/NativeMouse.cs',
-         'public void Rumble(float lowFrequency, float highFrequency, uint durationMs)',
-         'public bool HDRumble(Ryujinx.HLE.HOS.Services.Hid.VibrationValue left, Ryujinx.HLE.HOS.Services.Hid.VibrationValue right) => false;\n\n        public bool Rumble(float lowFrequency, float highFrequency, uint durationMs)')
-    edit('src/Ryujinx.Library/Library.cs',
-         'using Key = Ryujinx.Common.Configuration.Hid.Key;',
-         'using Key = Ryujinx.Common.Configuration.Hid.PhysicalKey;')
     edit('src/Ryujinx.Library/Window/WindowBase.cs',
          'Thread renderLoopThread = new(Render)', 'Thread renderLoopThread = new(Render, 8 * 1024 * 1024)')
     # Ryujinx.LibHac (the only package not on nuget.org) comes from the checked-in,
@@ -936,9 +866,6 @@ def prepare(offline=False):
     verify_libhac_package()
     edit('nuget.config', 'https://starforgejo.dev/api/packages/Ryulynx/nuget/index.json',
          '../../MeloIntegration/LocalPackages')
-    # Old MoltenVK dependency was renamed upstream. Native copy is selected explicitly.
-    edit('src/Ryujinx.Library/Ryujinx.Library.csproj',
-         'Ryujinx.Graphics.Vulkan.Dependencies.MoltenVK', 'Ryujinx.Graphics.Vulkan.MoltenVK')
     # Source generators execute on the build host; never inherit iOS/AOT globals.
     for project in (DEST / 'src').glob('*Generator*/*.csproj'):
         source = project.read_text(encoding='utf-8-sig')
@@ -953,22 +880,24 @@ def prepare(offline=False):
     helper.generate_callback_pointers()
     # Carry forward the reproduced LibHac short-read fix for game inputs.
     stream = (ROOT / 'ios/Overlays/ReadOnlyGameStream.cs').read_text(encoding='utf-8-sig')
+    # The virtual file system lives below HLE since Ryubing 1.4, and needs this type too.
+    stream = stream.replace('namespace Ryujinx.HLE.Loaders;', 'namespace Ryujinx.Horizon.Common;')
     stream = stream.replace('StartupDiagnostics.Write(',
         'Ryujinx.Common.Logging.Logger.Error?.Print(Ryujinx.Common.Logging.LogClass.Loader, ')
-    (DEST / 'src/Ryujinx.HLE/Loaders/ReadOnlyGameStream.cs').write_text(stream, encoding='utf-8', newline='\n')
+    (DEST / 'src/Ryujinx.Horizon/Common/ReadOnlyGameStream.cs').write_text(stream, encoding='utf-8', newline='\n')
     loader = 'src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs'
     edit(loader, 'FileStream stream = new(path, FileMode.Open, FileAccess.Read);',
-         'Stream stream = new Ryujinx.HLE.Loaders.ReadOnlyGameStream(path);')
+         'Stream stream = new Ryujinx.Horizon.Common.ReadOnlyGameStream(path);')
     edit(loader, 'FileStream file = new(path, FileMode.Open, FileAccess.Read);',
-         'Stream file = new Ryujinx.HLE.Loaders.ReadOnlyGameStream(path);')
+         'Stream file = new Ryujinx.Horizon.Common.ReadOnlyGameStream(path);')
     edit(loader, 'FileStream input = new(path, FileMode.Open);',
-         'Stream input = new Ryujinx.HLE.Loaders.ReadOnlyGameStream(path);')
-    edit('src/Ryujinx.HLE/Utilities/PartitionFileSystemUtils.cs',
-         'FileStream file = File.OpenRead(path);', 'Stream file = new Ryujinx.HLE.Loaders.ReadOnlyGameStream(path);')
+         'Stream input = new Ryujinx.Horizon.Common.ReadOnlyGameStream(path);')
+    edit('src/Ryujinx.Horizon/Sdk/Fssrv/Impl/PartitionFileSystemUtils.cs',
+         'FileStream file = File.OpenRead(path);', 'Stream file = new Ryujinx.Horizon.Common.ReadOnlyGameStream(path);')
     edit('src/Ryujinx.Library/Library.cs', 'private static FileStream OpenFile(int descriptor)',
          'private static Stream OpenFile(int descriptor)')
     edit('src/Ryujinx.Library/Library.cs', 'return new FileStream(safeHandle, FileAccess.ReadWrite);',
-         'return new Ryujinx.HLE.Loaders.ReadOnlyGameStream(new FileStream(safeHandle, FileAccess.Read));')
+         'return new Ryujinx.Horizon.Common.ReadOnlyGameStream(new FileStream(safeHandle, FileAccess.Read));')
     # Assembly.GetEntryAssembly is null in an embedded NativeAOT dylib.
     for key, value in [('BUILD_VERSION', '1.0.0'), ('BUILD_GIT_HASH', RYU),
                        ('TARGET_RELEASE_CHANNEL_NAME', 'ios-melonx'), ('CONFIG_FILE_NAME', 'Config.json')]:
@@ -999,7 +928,7 @@ def prepare(offline=False):
     data['LSApplicationQueriesSchemes'] = sorted(set(data.get('LSApplicationQueriesSchemes', []) + ['stikdebug', 'stikjit', 'apple-magnifier']))
     with info.open('wb') as stream: plistlib.dump(data, stream)
     # Retain all upstream notices; provenance travels with the app and IPA.
-    provenance = dict(melonx=MELO, ryubing=RYU, common_ancestor=BASE, merged_tree=tree,
+    provenance = dict(melonx=MELO, ryubing=RYU, common_ancestor=BASE, merged_tree=MERGED_TREE,
                       bundle_id='com.stossy11.MeloNX',
                       sideload_identity='stock MeloNX base IDs; AltStore adds account suffix and reuses matching registrations',
                       security_fixes=[],
@@ -1007,8 +936,8 @@ def prepare(offline=False):
                       jit_helper='original BreakpointJIT.framework; StikDebug universal.js with process-local readiness',
                       jit_flow='single activation handoff, explicit retry, cancelled view polling',
                       cpu_tables='multi-level on iOS for both CPU backends; no 1 TiB sparse reservation',
-                      cpu_backport='Ryubing 1.3.356 A32 single-precision less-than comparison fix; PTC version 7032',
-                      ryubing_1411_backports='am IApplicationFunctions GetCacheStorageMax (#217); DMA launch parameters, no-transfer launches and constant remap fills (#221, fill sizing corrected)',
+                      ryubing_port='automatic merge (Ryubing side on conflict), files Ryubing removed dropped, then ryubing-port.patch restores the MeloNX and iPhone behaviour',
+                      ryubing_corrections='DMA constant fill sizing (#221); kernel lock released when an unstarted thread is terminated; Polish and Thai system languages',
                       in_game_menu='touch opens the pause menu; controller navigation only while manually paused and the menu is open; session-only live docked mode toggle',
                       profiles='engine-backed selection and edits preserve profile IDs; refresh restores the selected profile',
                       photos='add-only Photos access; host screenshots and guest album captures use native image encoding; local copy survives denied access',
@@ -1106,9 +1035,9 @@ def apply_photo_export(swift):
                 {
                     Renderer.ScreenCaptured -= OnScreenCaptured;
                 }''')
-    edit('src/Ryujinx.HLE/HOS/Services/Caps/CaptureManager.cs',
-         '        public ResultCode SaveScreenShot(\n',
-         '''        public ResultCode SaveScreenShot(byte[] screenshotData, ulong appletResourceUserId,
+    edit('src/Ryujinx.Horizon/Services/Capture/CaptureManager.cs',
+         '        public CapsResult SaveScreenShot(\n',
+         '''        public CapsResult SaveScreenShot(Span<byte> screenshotData, AppletResourceUserId appletResourceUserId,
             ulong titleId, out ApplicationAlbumEntry applicationAlbumEntry)
         {
             try
@@ -1119,13 +1048,13 @@ def apply_photo_export(swift):
             {
                 applicationAlbumEntry = default;
                 Logger.Warning?.Print(LogClass.ServiceCaps, $"Cannot save the screenshot: {error.Message}");
-                return ResultCode.InvalidArgument;
+                return CapsResult.InvalidArgument;
             }
         }
 
-        private ResultCode SaveScreenShotCore(
+        private CapsResult SaveScreenShotCore(
 ''')
-    edit('src/Ryujinx.HLE/HOS/Services/Caps/CaptureManager.cs',
+    edit('src/Ryujinx.Horizon/Services/Capture/CaptureManager.cs',
          '            using SKBitmap bitmap = new(new SKImageInfo(ScreenshotWidth, ScreenshotHeight, SKColorType.Rgba8888));',
          '''            if (OperatingSystem.IsIOS())
             {
@@ -1136,12 +1065,12 @@ def apply_photo_export(swift):
                 {
                     return Ryujinx.Common.Callbacks.ImageCaptureBridge.Export(screenshotData,
                         ScreenshotWidth, ScreenshotHeight, filePath: filePath)
-                        ? ResultCode.Success : ResultCode.InvalidArgument;
+                        ? CapsResult.Success : CapsResult.InvalidArgument;
                 }
                 catch (Exception error)
                 {
                     Logger.Warning?.Print(LogClass.ServiceCaps, $"Image export failed: {error.Message}");
-                    return ResultCode.InvalidArgument;
+                    return CapsResult.InvalidArgument;
                 }
             }
 
@@ -1598,20 +1527,19 @@ def apply_switch_vsync_frame_limit(swift):
          '        public byte*  InputPath;\n        public bool   LimitSwitchVSyncTo60;\n    }')
     edit(options, '                InputPath = FromUtf8(n->InputPath),',
          '                InputPath = FromUtf8(n->InputPath),\n                LimitSwitchVSyncTo60 = n->LimitSwitchVSyncTo60,')
-    edit('src/Ryujinx.HLE/HleConfiguration.cs', '        internal readonly int CustomVSyncInterval;',
-         '        internal readonly int CustomVSyncInterval;\n\n        public bool LimitSwitchVSyncTo60 { get; init; }')
-    edit('src/Ryujinx.Library/Library.cs', '''                options.CustomVSyncInterval
-            ).ConfigureMultiplayerLanInterface(''', '''                options.CustomVSyncInterval
-            )
-            {
-                LimitSwitchVSyncTo60 = options.LimitSwitchVSyncTo60,
-            }.ConfigureMultiplayerLanInterface(''')
+    edit('src/Ryujinx.Horizon/Common/HorizonConfig.cs', '        public int CustomVSyncInterval { get; }',
+         '        public int CustomVSyncInterval { get; }\n\n        public bool LimitSwitchVSyncTo60 { get; init; }')
+    edit('src/Ryujinx.Library/Library.cs',
+         '                MultiplayerLanInterfaceSubnetMask = options.MultiplayerLanInterfaceSubnetMask,\n            };',
+         '                MultiplayerLanInterfaceSubnetMask = options.MultiplayerLanInterfaceSubnetMask,\n'
+         '                LimitSwitchVSyncTo60 = options.LimitSwitchVSyncTo60,\n            };')
 
-    composer = 'src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs'
-    edit(composer, '        private readonly Switch _device;', '''        private readonly Switch _device;
+    composer = 'src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs'
+    edit(composer, '        private bool _isRunning;', '''        private bool _isRunning;
+
         private static readonly long Minimum60FpsInterval = (Stopwatch.Frequency + 59) / 60;
 
-        private bool HasSwitchFrameLimit => _device.Configuration.LimitSwitchVSyncTo60 && _device.VSyncMode == VSyncMode.Switch;
+        private bool HasSwitchFrameLimit => Device.Current.System.Config.LimitSwitchVSyncTo60 && VSyncMode == VSyncMode.Switch;
 
         internal static long GetFrameInterval(long originalInterval, bool limitTo60) =>
             limitTo60 ? Math.Max(originalInterval, Minimum60FpsInterval) : originalInterval;
@@ -1646,16 +1574,16 @@ def apply_switch_vsync_frame_limit(swift):
             {
                 if (HasSwitchFrameLimit)
                 {
-                    _device.Statistics.RecordGameFrameTime(frameTicks);
+                    Device.Current.Statistics.RecordGameFrameTime(frameTicks);
                 }
 
                 if (item.Fence.FenceCount == 0)''')
-    edit(composer, '            _device.Statistics.RecordGameFrameTime();', '''            if (!HasSwitchFrameLimit)
+    edit(composer, '            Device.Current.Statistics.RecordGameFrameTime();', '''            if (!HasSwitchFrameLimit)
             {
-                _device.Statistics.RecordGameFrameTime();
+                Device.Current.Statistics.RecordGameFrameTime();
             }''')
 
-    stats = 'src/Ryujinx.HLE/PerformanceStatistics.cs'
+    stats = 'src/Ryujinx.Horizon/Common/PerformanceStatistics.cs'
     edit(stats, '''        public void RecordGameFrameTime()
         {
             RecordFrameTime(FrameTypeGame);
@@ -2057,7 +1985,7 @@ def apply_live_docked_mode(swift):
                 if (Volatile.Read(ref _pendingDockedMode) >= 0)
                 {
                     int docked = Interlocked.Exchange(ref _pendingDockedMode, -1);
-                    Device.System.ChangeDockedModeState(docked != 0);
+                    Device.ChangeDockedModeState(docked != 0);
                 }
 
                 UpdateFrame();''')
@@ -2078,16 +2006,16 @@ def apply_live_docked_mode(swift):
 
 def apply_profile_manager_fix(swift):
     library = 'src/Ryujinx.Library/Library.cs'
-    accounts = 'src/Ryujinx.HLE/HOS/Services/Account/Acc/'
+    accounts = 'src/Ryujinx.Horizon/Sdk/Account/Impl/'
     edit(accounts + 'ApplicationServiceServer.cs',
          '''            // NOTE: As we returned an invalid UserId if there is more than one user earlier, now we can return only the first one.
-            context.Device.System.AccountManager.GetFirst().UserId.Write(context.ResponseData);''',
+            userId = Services.Account.AccountService.AccountManager.GetFirst().UserId;''',
          '''            // Honor the profile selected in the frontend when a game auto-selects a user.
-            AccountManager manager = context.Device.System.AccountManager;
-            (manager.LastOpenedUser ?? manager.GetFirst()).UserId.Write(context.ResponseData);''')
+            AccountManager manager = Services.Account.AccountService.AccountManager;
+            userId = (manager.LastOpenedUser ?? manager.GetFirst()).UserId;''')
     edit(accounts + 'AccountManager.cs',
-         'OpenUser(commandLineUserProfileOverride.IsNull ? _accountSaveDataManager.LastOpened : commandLineUserProfileOverride);',
-         '''UserId selected = commandLineUserProfileOverride.IsNull ? _accountSaveDataManager.LastOpened : commandLineUserProfileOverride;
+         'OpenUser(commandLineUserProfileOverride == default ? _accountSaveDataManager.LastOpened : commandLineUserProfileOverride);',
+         '''Uid selected = commandLineUserProfileOverride == default ? _accountSaveDataManager.LastOpened : commandLineUserProfileOverride;
                 OpenUser(_profiles.ContainsKey(selected.ToString()) ? selected : DefaultUserId);''')
     edit(accounts + 'AccountManager.cs',
          '''            if (_profiles.TryGetValue(userId.ToString(), out UserProfile profile))
@@ -2115,7 +2043,7 @@ def apply_profile_manager_fix(swift):
             }
 
             UserProfile previousUser = LastOpenedUser;
-            UserId previousId = _accountSaveDataManager.LastOpened;
+            Uid previousId = _accountSaveDataManager.LastOpened;
             AccountState previousState = previousUser?.AccountState ?? AccountState.Closed;
             long previousTimestamp = previousUser?.LastModifiedTimestamp ?? 0;
             AccountState nextState = profile.AccountState;
@@ -2153,7 +2081,7 @@ def apply_profile_manager_fix(swift):
          '''                AddUser("MeloNX", DefaultUserImage, DefaultUserId);
             }
 
-            UserId selected = _accountSaveDataManager.LastOpened;
+            Uid selected = _accountSaveDataManager.LastOpened;
             if (!_profiles.ContainsKey(selected.ToString()))
             {
                 selected = _profiles.ContainsKey(DefaultUserId.ToString()) ? DefaultUserId : _profiles.Values.First().UserId;
@@ -2161,7 +2089,7 @@ def apply_profile_manager_fix(swift):
             OpenUser(selected);
         }
 
-        public bool UpdateUser(UserId id, string name, byte[] image)
+        public bool UpdateUser(Uid id, string name, byte[] image)
         {
             if (!_profiles.TryGetValue(id.ToString(), out UserProfile profile) || string.IsNullOrWhiteSpace(name))
             {
@@ -2218,7 +2146,7 @@ def apply_profile_manager_fix(swift):
         {
             string name = Marshal.PtrToStringAnsi(userId);
 
-            HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
+            Ryujinx.Horizon.Sdk.Account.Types.Uid userIdObj = new(name);
             _accountManager.OpenUser(userIdObj);
         }''',
          '''        [UnmanagedCallersOnly(EntryPoint = "open_user")]
@@ -2227,7 +2155,7 @@ def apply_profile_manager_fix(swift):
             try
             {
                 AccountManager accountManager = _accountManager;
-                var id = new HLE.HOS.Services.Account.Acc.UserId(Marshal.PtrToStringUTF8(userId));
+                var id = new Ryujinx.Horizon.Sdk.Account.Types.Uid(Marshal.PtrToStringUTF8(userId));
                 if (accountManager == null || !accountManager.GetAllUsers().Any(profile => profile.UserId == id))
                 {
                     return 0;
@@ -2248,7 +2176,7 @@ def apply_profile_manager_fix(swift):
         {
             try
             {
-                var id = new HLE.HOS.Services.Account.Acc.UserId(Marshal.PtrToStringUTF8(userId));
+                var id = new Ryujinx.Horizon.Sdk.Account.Types.Uid(Marshal.PtrToStringUTF8(userId));
                 byte[] avatar = null;
                 if (image != 0 && imageLength > 0)
                 {
@@ -2339,26 +2267,62 @@ uint8_t update_user_profile(const char* user_id, const char* name, const void* i
 
 
 def apply_guest_ram_fix(swift):
-    path = 'src/Ryujinx.HLE/Switch.cs'
+    # The base device owns audio, GPU and guest RAM; Switch adds the kernel. Each constructor unwinds
+    # what it created when a later step fails.
+    path = 'src/Ryujinx.Horizon/Common/Device.cs'
+    edit(path, 'using Ryujinx.Audio.Integration;\n', 'using Ryujinx.Audio.Integration;\nusing Ryujinx.Common;\n')
+    edit(path, '''            Current = this;
+            Config = config;''', '''            using var startup = new StartupResourceScope();
+            Current = this;
+            startup.Defer(() => Current = null);
+            Config = config;''')
+    edit(path, 'new GpuContext(renderer, config.DirtyHacks);', 'startup.Track(new GpuContext(renderer, config.DirtyHacks));')
+    edit(path, 'new CompatLayerHardwareDeviceDriver(audioDeviceDriver);',
+         'startup.Track(new CompatLayerHardwareDeviceDriver(audioDeviceDriver));')
     edit(path, '''            MemoryAllocationFlags memoryAllocationFlags = OperatingSystem.IsIOS() ||
-                    configuration.MemoryManagerMode == MemoryManagerMode.SoftwarePageTable
+                    config.MemoryManagerMode == MemoryManagerMode.SoftwarePageTable
                 ? MemoryAllocationFlags.None
-                : MemoryAllocationFlags.Reserve | MemoryAllocationFlags.Mirrorable;''',
-         '            using var startup = new StartupResourceScope();')
-    edit(path, 'new CompatLayerHardwareDeviceDriver(Configuration.AudioDeviceDriver);',
-         'startup.Track(new CompatLayerHardwareDeviceDriver(Configuration.AudioDeviceDriver));')
-    edit(path, 'new MemoryBlock(Configuration.MemoryConfiguration.DramSize, memoryAllocationFlags);',
-         'startup.Track(GuestRamAllocator.Create(Configuration.MemoryConfiguration.DramSize, configuration.MemoryManagerMode, OperatingSystem.IsIOS()));')
-    edit(path, 'new GpuContext(Configuration.GpuRenderer, DirtyHacks);',
-         'startup.Track(new GpuContext(Configuration.GpuRenderer, DirtyHacks));')
-    edit(path, 'new HOS.Horizon(this);', 'startup.Track(new HOS.Horizon(this));')
-    edit(path, '            Shared = this;', '            startup.Commit();\n            Shared = this;')
-    edit(path, '        public DirtyHacks DirtyHacks { get; }',
-         '        private int _disposed;\n        public DirtyHacks DirtyHacks { get; }')
-    edit(path, '            if (disposing)\n            {',
-         '            if (disposing && global::System.Threading.Interlocked.Exchange(ref _disposed, 1) == 0)\n            {')
-    edit(path, '                FileSystem.Dispose();',
-         '                if (!OperatingSystem.IsIOS()) FileSystem.Dispose();')
+                : MemoryAllocationFlags.Reserve | MemoryAllocationFlags.Mirrorable;
+            
+            Memory = new MemoryBlock(config.MemoryConfiguration.DramSize, memoryAllocationFlags);
+        }''', '''            Memory = startup.Track(GuestRamAllocator.Create(config.MemoryConfiguration.DramSize, config.MemoryManagerMode, OperatingSystem.IsIOS()));
+            startup.Commit();
+        }
+
+        /// <summary>
+        /// Releases what the base constructor created, for when a derived constructor fails afterwards.
+        /// </summary>
+        protected void ReleaseFailedStartup()
+        {
+            Gpu.Dispose();
+            AudioDeviceDriver.Dispose();
+            Memory.Dispose();
+            Current = null;
+        }''')
+    edit(path, '''            GC.SuppressFinalize(this);
+            Dispose(true);''', '''            GC.SuppressFinalize(this);
+
+            if (global::System.Threading.Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                Dispose(true);
+            }''')
+    edit(path, '        public bool IsPaused { get; private set; }', '        private int _disposed;\n\n        public bool IsPaused { get; private set; }')
+    edit(path, '                FileSystem.Dispose();', '                if (!OperatingSystem.IsIOS()) FileSystem.Dispose();')
+    path = 'src/Ryujinx.HLE/Switch.cs'
+    edit(path, '''            // Assign System first, as some System Init code needs it assigned
+            System = new Horizon.Horizon(''', '''            using var startup = new StartupResourceScope();
+            startup.Defer(ReleaseFailedStartup);
+
+            // Assign System first, as some System Init code needs it assigned
+            System = startup.Track(new Horizon.Horizon(''')
+    edit(path, '                crashEmulation);\n\n#pragma', '                crashEmulation));\n\n#pragma')
+    edit(path, '''                    "Could not subscribe to host memory pressure notifications; caches will only be trimmed by their own limits.");
+            }
+''', '''                    "Could not subscribe to host memory pressure notifications; caches will only be trimmed by their own limits.");
+            }
+
+            startup.Commit();
+''')
     library = 'src/Ryujinx.Library/Library.cs'
     edit(library, 'using CommandLine;', 'using CommandLine;\nusing Ryujinx.Common;')
     edit(library, '                Options managed = OptionsNativeHelper.FromNative(nativeOptions);',
@@ -2367,19 +2331,13 @@ def apply_guest_ram_fix(swift):
          '                StartupErrors.Set(e);\n                Console.WriteLine(e.ToString());\n                return -1;')
     edit(library, '            _inputManager.Dispose();',
          '            if (!OperatingSystem.IsIOS()) _inputManager.Dispose();')
-    edit(library, '''            _libHacHorizonManager = new LibHacHorizonManager();
-            _libHacHorizonManager.InitializeFsServer(_virtualFileSystem);
-            _libHacHorizonManager.InitializeArpServer();
-            _libHacHorizonManager.InitializeBcatServer();
-            _libHacHorizonManager.InitializeSystemClients();''',
+    edit(library, '            LibHacHorizonManager.Initialize(_virtualFileSystem);\n\n            _accountManager',
          '''            if (!OperatingSystem.IsIOS())
             {
-                _libHacHorizonManager = new LibHacHorizonManager();
-                _libHacHorizonManager.InitializeFsServer(_virtualFileSystem);
-                _libHacHorizonManager.InitializeArpServer();
-                _libHacHorizonManager.InitializeBcatServer();
-                _libHacHorizonManager.InitializeSystemClients();
-            }''')
+                LibHacHorizonManager.Initialize(_virtualFileSystem);
+            }
+
+            _accountManager''')
     edit(library, '                LoadApplication(option);',
          '                if (!LoadApplication(option)) throw new InvalidOperationException("The title loader could not start this game. See the session log for its load error.");')
     edit(library, '            _emulationContext.Dispose();\n            _window.Dispose();', '')

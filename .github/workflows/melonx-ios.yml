@@ -36,7 +36,7 @@ jobs:
             ~/.nuget/packages
             ios/build/melonx-merge.git
             ios/build/MoltenVK-ios-*.tar
-          key: melonx-ryubing-a61a426-13700519-v1
+          key: melonx-ryubing-a33bbee-13700519-v1
       - name: Merge pinned sources and apply iOS integration
         run: python3 ios/MeloIntegration/prepare.py
       - name: Check JIT return and retry lifecycle
@@ -49,6 +49,12 @@ jobs:
           ios/build/DeviceMotionChecks
       - name: Check iOS CPU memory-table regression
         run: dotnet run --project ios/MeloIntegration/MemoryChecks -c Release -p:RestoreConfigFile="$PWD/ios/MeloIntegration/nuget.config" -p:NuGetAudit=false -p:BuildInParallel=false -p:UseSharedCompilation=false -p:GeneratePackageOnBuild=false
+      # Starts and stops the real engine repeatedly in one process. Passes on Windows; advisory here
+      # until it has passed on a CI Mac once.
+      - name: Check engine start, stop and restart
+        continue-on-error: true
+        timeout-minutes: 5
+        run: dotnet run --project ios/MeloIntegration/LifecycleChecks -c Release -p:RestoreConfigFile="$PWD/ios/MeloIntegration/nuget.config" -p:NuGetAudit=false -p:BuildInParallel=false -p:UseSharedCompilation=false -p:GeneratePackageOnBuild=false
       - name: Check photo encoding and Metal 4 spatial scaling
         run: |
           xcrun swiftc -O ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Common/CaptureImageEncoder.swift \
