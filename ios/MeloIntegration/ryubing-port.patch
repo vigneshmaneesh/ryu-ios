@@ -791,7 +791,7 @@ index 89859639e97f78b8992d0230054bc68344710c6a..eb1268a1360f09d1aee82615f0359d41
          /// Multiplayer Passphrase
          /// </summary>
 diff --git a/src/Ryujinx.Horizon/Horizon.cs b/src/Ryujinx.Horizon/Horizon.cs
-index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..d8a9316714408ae81e730052a1699752b46d0f1e 100644
+index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..2a3e1e3af2831be77cf9a7e55c0893d62de40394 100644
 --- a/src/Ryujinx.Horizon/Horizon.cs
 +++ b/src/Ryujinx.Horizon/Horizon.cs
 @@ -139,11 +139,12 @@ namespace Ryujinx.Horizon
@@ -829,7 +829,18 @@ index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..d8a9316714408ae81e730052a1699752
          }
  
          public KProcess GetProcessByPid(ulong pid) => Processes.GetValueOrDefault(pid);
-@@ -376,6 +380,16 @@ namespace Ryujinx.Horizon
+@@ -350,6 +354,10 @@ namespace Ryujinx.Horizon
+                             process.Close();
+                         }
+ 
++                        // The display service may be waiting for a free frame buffer on behalf of the game that just closed.
++                        // Nothing releases one any more, so wake it before asking it to stop.
++                        Services.NvnFlinger.NvnFlingerService.SurfaceFlinger?.Dispose();
++
+                         // Terminate services
+                         ServiceTable.ServiceShutdownEvent.Set();
+                 
+@@ -376,6 +384,16 @@ namespace Ryujinx.Horizon
              
              Running = false;
  
@@ -882,6 +893,25 @@ index 7893f0b873f56ed483d3f493dfccbd67f92b6b62..0f4be4bb1413d2b400cc0eaf9b1532dc
          }
      }
  }
+diff --git a/src/Ryujinx.Horizon/Kernel/Ipc/KServerSession.cs b/src/Ryujinx.Horizon/Kernel/Ipc/KServerSession.cs
+index 958bc99c30b2ca56106d3dbc56981f3a667bcaf4..9e27ae2ba4eb9ac20d9f488495aebd5740347180 100644
+--- a/src/Ryujinx.Horizon/Kernel/Ipc/KServerSession.cs
++++ b/src/Ryujinx.Horizon/Kernel/Ipc/KServerSession.cs
+@@ -488,9 +488,13 @@ namespace Ryujinx.Horizon.Kernel.Ipc
+ 
+             if (_activeRequest == null)
+             {
++                // The request is dropped when its game closes meanwhile. Services expect to hear that the other side is
++                // gone, and treat any other error as fatal.
++                bool clientClosed = _parent.IsClientClosed();
++
+                 KCriticalSection.Leave();
+ 
+-                return KernelResult.InvalidState;
++                return clientClosed ? KernelResult.PortRemoteClosed : KernelResult.InvalidState;
+             }
+ 
+             KSessionRequest request = _activeRequest;
 diff --git a/src/Ryujinx.Horizon/Kernel/Memory/KMemoryManager.cs b/src/Ryujinx.Horizon/Kernel/Memory/KMemoryManager.cs
 index 1dcbe153cf4e7b349a43c2060970102914d8e2af..2e9f41eee4f91d53d858e6602c6324c9a433bfe0 100644
 --- a/src/Ryujinx.Horizon/Kernel/Memory/KMemoryManager.cs
@@ -1123,6 +1153,104 @@ index 6d2ec8019aae417a918485608daa8571eca0b7eb..3fdd6d862f35f9e8f26f24437082094d
  
              if (OperatingSystem.IsIOS())
              {
+diff --git a/src/Ryujinx.Horizon/Sdk/Ldn/Types/SecurityConfig.cs b/src/Ryujinx.Horizon/Sdk/Ldn/Types/SecurityConfig.cs
+index 66f3dd3b6aaaad688baf31f28762e191893bdf83..fb87f7e2636547556c2f9444057edc2a70825a79 100644
+--- a/src/Ryujinx.Horizon/Sdk/Ldn/Types/SecurityConfig.cs
++++ b/src/Ryujinx.Horizon/Sdk/Ldn/Types/SecurityConfig.cs
+@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
+ 
+ namespace Ryujinx.Horizon.Sdk.Ldn.Types
+ {
+-    [StructLayout(LayoutKind.Sequential, Size = 0x44, Pack = 2)]
++    // Pack also orders command arguments: 2 would place this after UserConfig in CreateNetwork and Connect.
++    [StructLayout(LayoutKind.Sequential, Size = 0x44, Pack = 1)]
+     struct SecurityConfig
+     {
+         public SecurityMode SecurityMode;
+diff --git a/src/Ryujinx.Horizon/Sdk/Ncm/Impl/ContentManager.cs b/src/Ryujinx.Horizon/Sdk/Ncm/Impl/ContentManager.cs
+index 447bdced7aead433b89196867db6d092e274396e..1e5e9a90939306500a253fc95b8d8549d17c9bf9 100644
+--- a/src/Ryujinx.Horizon/Sdk/Ncm/Impl/ContentManager.cs
++++ b/src/Ryujinx.Horizon/Sdk/Ncm/Impl/ContentManager.cs
+@@ -123,30 +123,42 @@ namespace Ryujinx.Horizon.Sdk.Ncm.Impl
+ 
+                     LinkedList<LocationEntry> locationList = new();
+ 
+-                    void AddEntry(LocationEntry entry)
++                    // The app reads this list as it opens, so an unreadable file (missing keys, an interrupted install) is
++                    // skipped: an exception here would close the app before the user could repair anything.
++                    void AddEntry(string ncaPath, string ncaName)
+                     {
+-                        locationList.AddLast(entry);
+-                    }
+-
+-                    foreach (string directoryPath in Directory.EnumerateDirectories(registeredDirectory))
+-                    {
+-                        if (Directory.GetFiles(directoryPath).Length > 0)
++                        try
+                         {
+-                            string ncaName = new DirectoryInfo(directoryPath).Name.Replace(".nca", string.Empty);
+-
+-                            using FileStream ncaFile = File.OpenRead(Directory.GetFiles(directoryPath)[0]);
++                            using FileStream ncaFile = new(ncaPath, FileMode.Open, FileAccess.Read);
+                             Nca nca = new(_virtualFileSystem.KeySet, ncaFile.AsStorage());
+ 
+-                            string switchPath = contentPathString + ":/" + ncaFile.Name.Replace(contentDirectory, string.Empty).TrimStart(Path.DirectorySeparatorChar);
++                            string switchPath = contentPathString + ":/" + ncaPath.Replace(contentDirectory, string.Empty).TrimStart(Path.DirectorySeparatorChar);
+ 
+                             // Change path format to switch's
+                             switchPath = switchPath.Replace('\\', '/');
+ 
+-                            LocationEntry entry = new(switchPath, 0, nca.Header.TitleId, nca.Header.ContentType);
++                            if (!_contentDictionary.TryAdd((nca.Header.TitleId, nca.Header.ContentType), ncaName))
++                            {
++                                Logger.Warning?.Print(LogClass.Application, $"Skipped a second copy of installed content {nca.Header.TitleId:X16}: {ncaName}");
+ 
+-                            AddEntry(entry);
++                                return;
++                            }
+ 
+-                            _contentDictionary.Add((nca.Header.TitleId, nca.Header.ContentType), ncaName);
++                            locationList.AddLast(new LocationEntry(switchPath, 0, nca.Header.TitleId, nca.Header.ContentType));
++                        }
++                        catch (Exception exception)
++                        {
++                            Logger.Warning?.Print(LogClass.Application, $"Skipped unreadable installed content {ncaName}: {exception.Message}");
++                        }
++                    }
++
++                    foreach (string directoryPath in Directory.EnumerateDirectories(registeredDirectory))
++                    {
++                        string[] ncaFiles = Directory.GetFiles(directoryPath);
++
++                        if (ncaFiles.Length > 0)
++                        {
++                            AddEntry(ncaFiles[0], new DirectoryInfo(directoryPath).Name.Replace(".nca", string.Empty));
+                         }
+                     }
+ 
+@@ -154,21 +166,7 @@ namespace Ryujinx.Horizon.Sdk.Ncm.Impl
+                     {
+                         if (Path.GetExtension(filePath) == ".nca")
+                         {
+-                            string ncaName = Path.GetFileNameWithoutExtension(filePath);
+-
+-                            using FileStream ncaFile = new(filePath, FileMode.Open, FileAccess.Read);
+-                            Nca nca = new(_virtualFileSystem.KeySet, ncaFile.AsStorage());
+-
+-                            string switchPath = contentPathString + ":/" + filePath.Replace(contentDirectory, string.Empty).TrimStart(Path.DirectorySeparatorChar);
+-
+-                            // Change path format to switch's
+-                            switchPath = switchPath.Replace('\\', '/');
+-
+-                            LocationEntry entry = new(switchPath, 0, nca.Header.TitleId, nca.Header.ContentType);
+-
+-                            AddEntry(entry);
+-
+-                            _contentDictionary.Add((nca.Header.TitleId, nca.Header.ContentType), ncaName);
++                            AddEntry(filePath, Path.GetFileNameWithoutExtension(filePath));
+                         }
+                     }
+ 
 diff --git a/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs b/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs
 index 7eb6bd29718271b36ec1c546f19a66c09713c5c7..b52d801758cb8eb573c4c56606797cf240532d6c 100644
 --- a/src/Ryujinx.Horizon/Sdk/Settings/Types/Language.cs
@@ -1133,6 +1261,102 @@ index 7eb6bd29718271b36ec1c546f19a66c09713c5c7..b52d801758cb8eb573c4c56606797cf2
          BrazilianPortuguese,
 +        Polish,
 +        Thai,
+     }
+ }
+diff --git a/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs b/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs
+index 685ab68d5d84567555757a83792e40c2fb46dba7..7681a91ef5a04d6308d91683188770274c237eed 100644
+--- a/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs
++++ b/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs
+@@ -1,5 +1,9 @@
++using System.Runtime.InteropServices;
++
+ namespace Ryujinx.Horizon.Sdk.Socket.Types
+ {
++    // Pack also orders command arguments: without it this would be read ahead of the others in RecvMMsg.
++    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+     public struct TimeVal
+     {
+         public ulong TvSec;
+diff --git a/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs b/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs
+index 4ed02f33a7a352fbcf8eb620a056cd9366206238..1205cc6712336c6b2116dbb747a3357b3bb576c4 100644
+--- a/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs
++++ b/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs
+@@ -125,7 +125,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+             arp.GetApplicationControlProperty(out ApplicationControlProperty nacp, applicationInstanceId);
+             
+             // Mask out the low nibble of the program ID to get the application ID
+-            LibHac.Ncm.ApplicationId applicationId = new(Device.Current.System.GetProcessByPid(_pid).TitleId);
++            LibHac.Ncm.ApplicationId applicationId = new(Device.Current.System.GetProcessByPid(_pid).TitleId & ~0xFul);
+             LibHac.Ns.ApplicationControlProperty libHacNacp = nacp;
+             LibHac.Account.Uid uid = new(userId.High, userId.Low);
+ 
+@@ -141,7 +141,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+             // ConvertApplicationLanguageToLanguageCode compares language code strings and returns the index
+             // TODO: When above calls are implemented, switch to using ns:am
+ 
+-            desiredLanguageCode = default;
++            desiredLanguageCode = Device.Current.System.State.DesiredLanguageCode;
+             
+             using ArpApi arp = new();
+             arp.GetApplicationInstanceId(out ulong applicationInstanceId, _pid);
+@@ -154,8 +154,6 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+ 
+                 return AmResult.Success;
+             }
+-            
+-            desiredLanguageCode = Device.Current.System.State.DesiredLanguageCode;
+ 
+             // If desired language is not supported by application, use first supported language from TitleLanguage.
+             // TODO: In the future, a GUI could enable user-specified search priority
+@@ -249,7 +247,7 @@ namespace Ryujinx.Horizon.Services.AppletManager.Am.Ipc
+             arp.GetApplicationControlProperty(out ApplicationControlProperty nacp, applicationInstanceId);
+             
+             // Mask out the low nibble of the program ID to get the application ID
+-            LibHac.Ncm.ApplicationId applicationId = new(Device.Current.System.GetProcessByPid(_pid).TitleId);
++            LibHac.Ncm.ApplicationId applicationId = new(Device.Current.System.GetProcessByPid(_pid).TitleId & ~0xFul);
+             LibHac.Ns.ApplicationControlProperty libHacNacp = nacp;
+ 
+             LibHac.Result result = LibHac.Fs.ApplicationSaveDataManagement.CreateApplicationCacheStorage(AmService.AmClient.Fs, 
+diff --git a/src/Ryujinx.Horizon/Services/Display/DisplayService.cs b/src/Ryujinx.Horizon/Services/Display/DisplayService.cs
+index e02f484a32b67e1bf6ce61bd8dfc91cc1def9782..1a7a91d25b547aebccc139941ef7c64ffd66c579 100644
+--- a/src/Ryujinx.Horizon/Services/Display/DisplayService.cs
++++ b/src/Ryujinx.Horizon/Services/Display/DisplayService.cs
+@@ -53,21 +53,15 @@ namespace Ryujinx.Horizon.Services.Display
+         
+         public static void SignalVsync()
+         {
+-            if (_process is null)
++            KProcess process = _process;
++
++            if (process is null)
+             {
+                 return; // The Display Service isn't running, so we can't signal the event
+             }
+-            
+-            KWritableEvent writableEvent = _process.HandleTable.GetObject<KWritableEvent>(Os.GetWritableHandleOfSystemEvent(ref _vsyncEvent));
+ 
+-            if (writableEvent != null)
+-            {
+-                writableEvent.Signal();
+-            }
+-            else
+-            {
+-                KernelResult.InvalidHandle.AbortOnFailure();
+-            }
++            // The composer can tick once more while the service closes, when the event is already gone.
++            process.HandleTable.GetObject<KWritableEvent>(Os.GetWritableHandleOfSystemEvent(ref _vsyncEvent))?.Signal();
+         }
+         
+         public static int GetVsyncEventHandle()
+@@ -87,9 +81,9 @@ namespace Ryujinx.Horizon.Services.Display
+ 
+         public void Dispose()
+         {
++            _process = null;
+             Os.DestroySystemEvent(ref _vsyncEvent);
+             _eventHandle = 0;
+-            _process = null;
+         }
      }
  }
 diff --git a/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs b/src/Ryujinx.Horizon/Services/Filesystem/Ipc/FileSystemProxy.cs
@@ -1180,10 +1404,19 @@ index 6e6a0033871a967cf95d7a1358a33a3fa31b8655..61f5fb9ad57dcd92a5df4c04ffa16cc7
              HidSharedMem = new KSharedMemory(HidStorage, 0, 0, KMemoryPermission.Read);
  
 diff --git a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
-index e51d655ffc14a514435d9486e5782155aa24b395..da5ef05cf4752f2d301aced4d393934e7a8a9953 100644
+index e51d655ffc14a514435d9486e5782155aa24b395..36d8dd8ccdd40da98c7a81a0571e6a4a8ce281f8 100644
 --- a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
 +++ b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
-@@ -1173,7 +1173,17 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
+@@ -982,8 +982,6 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
+                                         $"| securityConfig = {securityConfig} | userConfig = {userConfig} " +
+                                         $"| localCommunicationVersion = {localCommunicationVersion} | connectionOption = {connectionOption} | networkConfig = {networkConfig}");
+                                 }
+-                                
+-                                SetState(NetworkState.StationConnected);
+                             }
+                         }
+                     }
+@@ -1173,7 +1171,17 @@ namespace Ryujinx.Horizon.Services.Ldn.Ldn.Ipc
  
                                  break;
                              case MultiplayerMode.LdnMitm:
@@ -1202,6 +1435,19 @@ index e51d655ffc14a514435d9486e5782155aa24b395..da5ef05cf4752f2d301aced4d393934e
                                  break;
                              case MultiplayerMode.Disabled:
                                  NetworkClient = new LdnDisabledClient();
+diff --git a/src/Ryujinx.Horizon/Services/Nfc/NfcService.cs b/src/Ryujinx.Horizon/Services/Nfc/NfcService.cs
+index 1258bf4bfa9bc9783145f774759d9c3db52047db..b3c69cfdbd7d089cea34fecda58af9092fc4a9f9 100644
+--- a/src/Ryujinx.Horizon/Services/Nfc/NfcService.cs
++++ b/src/Ryujinx.Horizon/Services/Nfc/NfcService.cs
+@@ -142,6 +142,8 @@ namespace Ryujinx.Horizon.Services.Nfc
+                 Os.DestroySystemEvent(ref device.ActivateEvent);
+                 Os.DestroySystemEvent(ref device.DeactivateEvent);
+             }
++
++            NfcDevices.Clear();
+         }
+     }
+ }
 diff --git a/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs b/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs
 index 77aaf8c92b5d8bf30d78fc4930a3ca2bbd7b8c36..8c72d09dfcecd54fc0462c2364852144b2c2b5ef 100644
 --- a/src/Ryujinx.Horizon/Services/Nv/Ipc/NvDrvServices.cs
@@ -1264,7 +1510,7 @@ index 77aaf8c92b5d8bf30d78fc4930a3ca2bbd7b8c36..8c72d09dfcecd54fc0462c2364852144
                  deviceFile.Path = path;
  
 diff --git a/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs b/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
-index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..c60f14ece1520536cdded243e4e00f290d19fdc8 100644
+index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..e396cdd276074a5f9eba25b4fb3a17b44713d146 100644
 --- a/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
 +++ b/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
 @@ -124,7 +124,7 @@ namespace Ryujinx.Horizon.Services.NvnFlinger
@@ -1276,6 +1522,21 @@ index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..c60f14ece1520536cdded243e4e00f29
  
              // If the swap interval is 0, Game VSync is disabled.
              if (_swapInterval == 0)
+@@ -570,9 +570,12 @@ namespace Ryujinx.Horizon.Services.NvnFlinger
+         {
+             _isRunning = false;
+ 
+-            foreach (Layer layer in _layers.Values)
++            lock (_lock)
+             {
+-                layer.Core.PrepareForExit();
++                foreach (Layer layer in _layers.Values)
++                {
++                    layer.Core.PrepareForExit();
++                }
+             }
+         }
+ 
 diff --git a/src/Ryujinx.Horizon/Services/ServiceTable.cs b/src/Ryujinx.Horizon/Services/ServiceTable.cs
 index 5c864d7616b340b2d98a6717b6aba6c3c3f04008..1c15130c33bfad551bd6ecad757a3b12e32391dc 100644
 --- a/src/Ryujinx.Horizon/Services/ServiceTable.cs
@@ -1288,6 +1549,55 @@ index 5c864d7616b340b2d98a6717b6aba6c3c3f04008..1c15130c33bfad551bd6ecad757a3b12
              _kernelServicesReadyEvent.Reset();
              _bootServicesReadyEvent.Reset();
              _servicesReadyEvent.Reset();
+diff --git a/src/Ryujinx.Horizon/Services/Sockets/Bsd/Ipc/Client.cs b/src/Ryujinx.Horizon/Services/Sockets/Bsd/Ipc/Client.cs
+index 91a5efb9f77862dd67436ed272684f89b718abb4..4f83ae7277dc6f37c7712b847600924e011af8d3 100644
+--- a/src/Ryujinx.Horizon/Services/Sockets/Bsd/Ipc/Client.cs
++++ b/src/Ryujinx.Horizon/Services/Sockets/Bsd/Ipc/Client.cs
+@@ -437,6 +437,7 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
+ 
+                 // Hybrid approach
+                 long budgetLeftMilliseconds;
++                bool closed = false;
+ 
+                 if (timeout == -1)
+                 {
+@@ -456,7 +457,17 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
+                             continue;
+                         }
+ 
+-                        bsdErrno = _pollManagers[i].Poll(eventsByPollManager[i], 0, out result);
++                        try
++                        {
++                            bsdErrno = _pollManagers[i].Poll(eventsByPollManager[i], 0, out result);
++                        }
++                        catch (ObjectDisposedException)
++                        {
++                            // The game closed the descriptor, or closed itself, during the sleep below.
++                            result = -1;
++                            bsdErrno = LinuxError.EBADF;
++                            closed = true;
++                        }
+ 
+                         if (IsUnexpectedLinuxError(bsdErrno))
+                         {
+@@ -469,7 +480,7 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
+                         }
+                     }
+ 
+-                    if (result > 0)
++                    if (result > 0 || closed)
+                     {
+                         break;
+                     }
+@@ -478,7 +489,7 @@ namespace Ryujinx.Horizon.Services.Sockets.Bsd.Ipc
+                     Syscall.SleepThread(50 * 1000000);
+                     Horizon.CurrentThread.HandlePostSyscall();
+                 }
+-                while (Horizon.CurrentThread.Context.Running && PerformanceCounter.ElapsedMilliseconds < budgetLeftMilliseconds);
++                while (Horizon.CurrentThread.Context.Running && PerformanceCounter.ElapsedMilliseconds < budgetLeftMilliseconds && !ServiceTable.ServiceShutdownEvent.WaitOne(0));
+             }
+             else if (timeout == -1)
+             {
 diff --git a/src/Ryujinx.Input.Native/NativeGamepad.cs b/src/Ryujinx.Input.Native/NativeGamepad.cs
 index 8d052482bd225f5ef3ea89aafcecc470a0ddcbca..9c0bc74511af3d45483101f55b430b18e59605ef 100644
 --- a/src/Ryujinx.Input.Native/NativeGamepad.cs
@@ -1541,7 +1851,7 @@ index 7b7dfbd6756ce320a796bb549b4deb7b9d4c23fb..b410f4a02bb32c84f867c881fe5918d7
  using System.IO;
  using System.Runtime.InteropServices;
 diff --git a/src/Ryujinx.Library/Library.cs b/src/Ryujinx.Library/Library.cs
-index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a501945fcc994804832e2e61120b431d7371e1ac 100644
+index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d5dbe4232 100644
 --- a/src/Ryujinx.Library/Library.cs
 +++ b/src/Ryujinx.Library/Library.cs
 @@ -21,9 +21,11 @@ using Ryujinx.Graphics.OpenGL;
@@ -1700,7 +2010,17 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a501945fcc994804832e2e61120b431d
  
                  using IFileSystem pfs = PartitionFileSystemUtils.OpenApplicationFileSystem(containerPath, _virtualFileSystem);
                  _virtualFileSystem.ImportTickets(pfs);
-@@ -900,13 +911,9 @@ namespace Ryujinx.Library
+@@ -601,6 +612,9 @@ namespace Ryujinx.Library
+         {
+             try
+             {
++                // Keys or firmware files may have changed since the list was read.
++                _contentManager.LoadEntries();
++
+                 var version = _contentManager.GetCurrentFirmwareVersion();
+ 
+                 if (version != null)
+@@ -900,13 +914,9 @@ namespace Ryujinx.Library
          
          static void Load(Options option)
          {
@@ -1716,7 +2036,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a501945fcc994804832e2e61120b431d
              _userChannelPersistence = new UserChannelPersistence();
  
              GraphicsConfig.EnableMacroJit = false;
-@@ -1023,48 +1030,48 @@ namespace Ryujinx.Library
+@@ -1023,48 +1033,48 @@ namespace Ryujinx.Library
              else
                  appleHV = options.UseHypervisor;
  
@@ -1797,7 +2117,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a501945fcc994804832e2e61120b431d
          }
          
          private static void SetupProgressHandler()
-@@ -1150,13 +1157,13 @@ namespace Ryujinx.Library
+@@ -1150,13 +1160,13 @@ namespace Ryujinx.Library
  
              _emulationContext = InitializeEmulationContext(window, renderer, options);
  
@@ -1813,7 +2133,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a501945fcc994804832e2e61120b431d
                  path = contentPath;
              }
  
-@@ -1242,7 +1249,7 @@ namespace Ryujinx.Library
+@@ -1242,7 +1252,7 @@ namespace Ryujinx.Library
          public static GameInfoNative GetGameInfoNative(int descriptor, nint extensionPtr)
          {
              if (_virtualFileSystem == null)
