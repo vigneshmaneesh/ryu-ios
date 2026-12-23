@@ -890,6 +890,31 @@ index 89859639e97f78b8992d0230054bc68344710c6a..eb1268a1360f09d1aee82615f0359d41
          /// <summary>
          /// Multiplayer Passphrase
          /// </summary>
+diff --git a/src/Ryujinx.Horizon/Common/LibHacHorizonManager.cs b/src/Ryujinx.Horizon/Common/LibHacHorizonManager.cs
+index d3b24b7b7c62c91f4fa9b4daccdeaab0f4a485b4..058f990204bdb27e90433d87aa18d16b800482e2 100644
+--- a/src/Ryujinx.Horizon/Common/LibHacHorizonManager.cs
++++ b/src/Ryujinx.Horizon/Common/LibHacHorizonManager.cs
+@@ -1,8 +1,10 @@
+ ﻿using LibHac;
+ using LibHac.Bcat;
++using LibHac.Common;
+ using LibHac.FsSrv.Impl;
+ using LibHac.Loader;
+ using LibHac.Ncm;
++using Ryujinx.Horizon.Sdk.Arp;
+ using Ryujinx.Horizon.Sdk.Fssrv.Impl;
+ using Ryujinx.Horizon.Services.Account;
+ using Ryujinx.Horizon.Services.AppletManager;
+@@ -34,6 +36,9 @@ namespace Ryujinx.Horizon.Common
+             BcatService.BcatClient = Server.CreateHorizonClient(new ProgramLocation(SystemProgramId.Bcat, StorageId.BuiltInSystem), BcatFsPermissions);
+ 
+             _ = new BcatServer(BcatService.BcatClient);
++
++            SharedRef<LibHac.Arp.Impl.IReader> arpReader = new(new LibHacCurrentReader());
++            RyujinxClient.Sm.RegisterService(new LibHacIReaderServiceObject(ref arpReader), "arp:r").ThrowIfFailure();
+             
+ #pragma warning disable IDE0055 // Disable formatting
+             ProcessManagerService.PmClient  = Server.CreatePrivilegedHorizonClient();
 diff --git a/src/Ryujinx.Horizon/Horizon.cs b/src/Ryujinx.Horizon/Horizon.cs
 index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..2a3e1e3af2831be77cf9a7e55c0893d62de40394 100644
 --- a/src/Ryujinx.Horizon/Horizon.cs
@@ -1247,6 +1272,59 @@ index 22807b4ecfd491798164524a978c03d63ce6a088..61af08a3977cefc2aae584a59c57676a
              long size,
              int handle,
              out IStorage storage);
+diff --git a/src/Ryujinx.Horizon/Sdk/Arp/LibHacCurrentReader.cs b/src/Ryujinx.Horizon/Sdk/Arp/LibHacCurrentReader.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f7bd99079dfd8ab537f9ec9d405a61637838ba8
+--- /dev/null
++++ b/src/Ryujinx.Horizon/Sdk/Arp/LibHacCurrentReader.cs
+@@ -0,0 +1,47 @@
++using LibHac;
++using Ryujinx.Horizon.Services.Glue.Arp;
++using ApplicationId = LibHac.ApplicationId;
++using IReader = LibHac.Arp.Impl.IReader;
++
++namespace Ryujinx.Horizon.Sdk.Arp
++{
++    /// <summary>
++    /// Answers LibHac from the running session. LibHac keeps the first reader it gets for as long as the app runs.
++    /// </summary>
++    internal sealed class LibHacCurrentReader : IReader
++    {
++        private static IReader Current => ArpIpcServer.Reader as IReader;
++
++        private static Result NoSession => new((uint)ArpResult.InvalidInstanceId);
++
++        public Result GetApplicationLaunchProperty(out LibHac.Arp.ApplicationLaunchProperty launchProperty, ulong processId)
++        {
++            launchProperty = default;
++
++            return Current?.GetApplicationLaunchProperty(out launchProperty, processId) ?? NoSession;
++        }
++
++        public Result GetApplicationLaunchPropertyWithApplicationId(out LibHac.Arp.ApplicationLaunchProperty launchProperty, ApplicationId applicationId)
++        {
++            launchProperty = default;
++
++            return Current?.GetApplicationLaunchPropertyWithApplicationId(out launchProperty, applicationId) ?? NoSession;
++        }
++
++        public Result GetApplicationControlProperty(out LibHac.Ns.ApplicationControlProperty controlProperty, ulong processId)
++        {
++            controlProperty = default;
++
++            return Current?.GetApplicationControlProperty(out controlProperty, processId) ?? NoSession;
++        }
++
++        public Result GetApplicationControlPropertyWithApplicationId(out LibHac.Ns.ApplicationControlProperty controlProperty, ApplicationId applicationId)
++        {
++            controlProperty = default;
++
++            return Current?.GetApplicationControlPropertyWithApplicationId(out controlProperty, applicationId) ?? NoSession;
++        }
++
++        public void Dispose() { }
++    }
++}
 diff --git a/src/Ryujinx.Horizon/Sdk/Bcat/Types/BcatPortIndex.cs b/src/Ryujinx.Horizon/Sdk/Bcat/Types/BcatPortIndex.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..84c238091eb944c6b2436bcc1edfcc2295a26e19
@@ -1276,6 +1354,21 @@ index fa6fd5ca686fa5ca8669dc71dd4f9efef25e933e..7ade00d40b2d84f50ad6e2524632b3e3
          }
  
          public void LoadRomFs(ulong pid, string fileName)
+diff --git a/src/Ryujinx.Horizon/Sdk/Hid/IHidServer.cs b/src/Ryujinx.Horizon/Sdk/Hid/IHidServer.cs
+index 83f584e481325b2ec2f01c5a192a56026c31537c..549c66f504049957d45c79ce226fbdffe391eb1a 100644
+--- a/src/Ryujinx.Horizon/Sdk/Hid/IHidServer.cs
++++ b/src/Ryujinx.Horizon/Sdk/Hid/IHidServer.cs
+@@ -242,8 +242,8 @@ namespace Ryujinx.Horizon.Sdk.Hid
+ 
+         public HidResult SetNpadJoyHoldType(
+             ulong pid,
+-            NpadJoyHoldType npadJoyHoldType,
+-            AppletResourceUserId appletResourceUserId);
++            AppletResourceUserId appletResourceUserId,
++            NpadJoyHoldType npadJoyHoldType);
+ 
+         public HidResult GetNpadJoyHoldType(
+             ulong pid,
 diff --git a/src/Ryujinx.Horizon/Sdk/Hid/Types/HidDevices/NpadDevices.cs b/src/Ryujinx.Horizon/Sdk/Hid/Types/HidDevices/NpadDevices.cs
 index f334099a8e1d9bab11d0f4afe9c59d729f0c3d9e..5dfb9c88e09b93c6d2216a615119fd4d6dacbbd2 100644
 --- a/src/Ryujinx.Horizon/Sdk/Hid/Types/HidDevices/NpadDevices.cs
@@ -1346,6 +1439,110 @@ index 66f3dd3b6aaaad688baf31f28762e191893bdf83..fb87f7e2636547556c2f9444057edc2a
      struct SecurityConfig
      {
          public SecurityMode SecurityMode;
+diff --git a/src/Ryujinx.Horizon/Sdk/Mii/DatabaseImpl.cs b/src/Ryujinx.Horizon/Sdk/Mii/DatabaseImpl.cs
+index 78ba2191ec451f13f2aaa9d12afbcfbc3fef2edc..b577a20901271d57a57be78711b8cc292d15afd0 100644
+--- a/src/Ryujinx.Horizon/Sdk/Mii/DatabaseImpl.cs
++++ b/src/Ryujinx.Horizon/Sdk/Mii/DatabaseImpl.cs
+@@ -16,12 +16,20 @@ namespace Ryujinx.Horizon.Sdk.Mii
+ 
+             if (!skipInitialization)
+             {
+-                _utilityImpl = new UtilityImpl();
+-                _miiDatabase.InitializeDatabase(SharedDatabaseService.SdbClient);
+-                _miiDatabase.LoadFromFile(out _isBroken);
++                Load();
+             }
+         }
+ 
++        /// <summary>
++        /// Reads the stored Miis. Called again for every session, as the save stays mounted between them.
++        /// </summary>
++        public void Load()
++        {
++            _utilityImpl = new UtilityImpl();
++            _miiDatabase.InitializeDatabase(SharedDatabaseService.SdbClient);
++            _miiDatabase.LoadFromFile(out _isBroken);
++        }
++
+         public bool IsUpdated(DatabaseSessionMetadata metadata, SourceFlag flag)
+         {
+             if (flag.HasFlag(SourceFlag.Database))
+diff --git a/src/Ryujinx.Horizon/Sdk/Mii/MiiDatabaseManager.cs b/src/Ryujinx.Horizon/Sdk/Mii/MiiDatabaseManager.cs
+index 96fc02ca72fd4d1a97eebf1cdd0490fd29d5e587..d0e859f3d5d151dad2279ba9d19097b666bdcdb4 100644
+--- a/src/Ryujinx.Horizon/Sdk/Mii/MiiDatabaseManager.cs
++++ b/src/Ryujinx.Horizon/Sdk/Mii/MiiDatabaseManager.cs
+@@ -4,6 +4,7 @@ using LibHac.Fs;
+ using LibHac.Fs.Fsa;
+ using LibHac.Fs.Shim;
+ using LibHac.Ncm;
++using Ryujinx.Common.Logging;
+ using Ryujinx.Horizon.Sdk.Mii.Types;
+ using System.Runtime.CompilerServices;
+ 
+@@ -23,6 +24,9 @@ namespace Ryujinx.Horizon.Sdk.Mii
+         private NintendoFigurineDatabase _database;
+         private bool _isDirty;
+ 
++        // Without the stored Miis in memory, saving would replace them with an empty list.
++        private bool _isLoaded;
++
+         private HorizonClient _horizonClient;
+ 
+         protected ulong UpdateCounter { get; private set; }
+@@ -96,7 +100,12 @@ namespace Ryujinx.Horizon.Sdk.Mii
+ 
+         public void InitializeDatabase(HorizonClient horizonClient)
+         {
+-            _horizonClient = horizonClient;
++            if (_horizonClient != horizonClient)
++            {
++                // Mounts belong to the client that made them.
++                _horizonClient = horizonClient;
++                _mountCounter = 0;
++            }
+ 
+             // Ensure we have valid data in the database
+             _database.Format();
+@@ -169,9 +178,12 @@ namespace Ryujinx.Horizon.Sdk.Mii
+         public MiiResult LoadFromFile(out bool isBroken)
+         {
+             isBroken = false;
++            _isLoaded = false;
+ 
+             if (_mountCounter == 0)
+             {
++                Logger.Error?.Print(LogClass.ServiceMii, "The stored Miis could not be opened. They are left untouched.");
++
+                 return MiiResult.InvalidArgument;
+             }
+ 
+@@ -213,10 +225,14 @@ namespace Ryujinx.Horizon.Sdk.Mii
+ 
+                 _horizonClient.Fs.CloseFile(handle);
+ 
++                _isLoaded = result.IsSuccess();
++
+                 return (MiiResult)result.Value;
+             }
+             else if (ResultFs.PathNotFound.Includes(result))
+             {
++                _isLoaded = true;
++
+                 return (MiiResult)ForceSaveDatabase().Value;
+             }
+ 
+@@ -225,6 +241,11 @@ namespace Ryujinx.Horizon.Sdk.Mii
+ 
+         private Result ForceSaveDatabase()
+         {
++            if (!_isLoaded)
++            {
++                return ResultFs.NotMounted.Value;
++            }
++
+             Result result = _horizonClient.Fs.CreateFile(_databasePath, Unsafe.SizeOf<NintendoFigurineDatabase>());
+ 
+             if (result.IsSuccess() || ResultFs.PathAlreadyExists.Includes(result))
 diff --git a/src/Ryujinx.Horizon/Sdk/Mii/UtilityImpl.cs b/src/Ryujinx.Horizon/Sdk/Mii/UtilityImpl.cs
 index b02d8111bb883e613e893761aa41bd86c2d3507c..15d1b755b3d159a372fa9bd1a4378cf000133e81 100644
 --- a/src/Ryujinx.Horizon/Sdk/Mii/UtilityImpl.cs
@@ -1596,11 +1793,57 @@ index 35f5af70d7ea6c374aeeba9878be08039ba2d4b2..c89790409c398ec0e8fc0a88983fe8db
          public Span<byte> OutMessageBuffer;
          public HipcMessage Request;
 diff --git a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchTableBase.cs b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchTableBase.cs
-index b37c1ecb881fa35a6910a5f3cf39cea26e6a78af..0baa899e26a32acf657fae2bdcaf1ab0eb82d2cc 100644
+index b37c1ecb881fa35a6910a5f3cf39cea26e6a78af..f92393e35149e44426920390e7a379f5948c9111 100644
 --- a/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchTableBase.cs
 +++ b/src/Ryujinx.Horizon/Sdk/Sf/Cmif/ServiceDispatchTableBase.cs
-@@ -129,8 +129,12 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+@@ -65,11 +65,7 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
  
+             Result commandResult = commandHandler.Invoke(ref outHeader, ref context, inMessageRawData);
+ 
+-            // Some games (SSBU...) use invalid network commands, which spams the log for no reason
+-            if (commandResult.IsFailure() && commandResult.Module() != (int)LdnResult.ModuleId)
+-            {
+-                Logger.Warning?.Print(LogClass.KernelIpc, $"{commandHandler.MethodName} returned error {commandResult.ToPrintableResult()}");
+-            }
++            LogFailure(commandHandler, commandResult);
+ 
+             if (((CmifResult)commandResult).RequestContextChanged())
+             {
+@@ -114,10 +110,7 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+ 
+             Result commandResult = commandHandler.InvokeTipc(ref context, inRawData);
+ 
+-            if (commandResult.IsFailure())
+-            {
+-                Logger.Warning?.Print(LogClass.KernelIpc, $"{commandHandler.MethodName} returned error {commandResult.ToPrintableResult()}");
+-            }
++            LogFailure(commandHandler, commandResult);
+ 
+             if (((CmifResult)commandResult).RequestContextChanged())
+             {
+@@ -127,10 +120,33 @@ namespace Ryujinx.Horizon.Sdk.Sf.Cmif
+             return Result.Success;
+         }
+ 
++        // Games run into ordinary failures all the time, such as a save that does not exist yet.
++        // Only faults in the request itself are worth a warning.
++        private static void LogFailure(CommandHandler commandHandler, Result commandResult)
++        {
++            if (!commandResult.IsFailure())
++            {
++                return;
++            }
++
++            if (commandResult.Module() is (int)CmifResult.ModuleId or (int)HipcResult.ModuleId)
++            {
++                Logger.Warning?.Print(LogClass.KernelIpc, $"{commandHandler.MethodName} returned error {commandResult.ToPrintableResult()}");
++            }
++            else
++            {
++                Logger.Debug?.Print(LogClass.KernelIpc, $"{commandHandler.MethodName} returned error {commandResult.ToPrintableResult()}");
++            }
++        }
++
          private static void PrepareForStubReply(scoped ref ServiceDispatchContext context, out Span<byte> outRawData)
          {
 -            HipcMessageData response = HipcMessage.WriteResponse(context.OutMessageBuffer, 0, 0x20 / sizeof(uint), 0, 0);
@@ -1730,7 +1973,7 @@ index fe6d17654e8738080d4433b15379f0daa51e1db6..b58f291e3bdb586adc852957474abb0e
                  if (server.Managed)
                  {
 diff --git a/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs b/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs
-index 8ba80aa0ae8bee609349c5bd2efce705e03439f7..4a12fb6d762ad807e03247b39796d8b556455566 100644
+index 8ba80aa0ae8bee609349c5bd2efce705e03439f7..033e164c80a403f4db64c5464e399cd7bd612cb6 100644
 --- a/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs
 +++ b/src/Ryujinx.Horizon/Sdk/Sf/HipcCommandProcessor.cs
 @@ -15,7 +15,6 @@ namespace Ryujinx.Horizon.Sdk.Sf
@@ -1814,6 +2057,156 @@ index 8ba80aa0ae8bee609349c5bd2efce705e03439f7..4a12fb6d762ad807e03247b39796d8b5
  
                  if ((flags & HipcBufferFlags.Pointer) != 0)
                  {
+@@ -345,7 +340,7 @@ namespace Ryujinx.Horizon.Sdk.Sf
+         {
+             ref HipcMetadata meta = ref context.Request.Meta;
+             bool requestValid = true;
+-            requestValid &= meta.SendPid == _hasInProcessIdHolder;
++            requestValid &= meta.SendPid || !_hasInProcessIdHolder; // One that is sent without being needed does no harm.
+             requestValid &= meta.SendStaticsCount == _inPointerBuffersCount;
+             requestValid &= meta.SendBuffersCount == _inMapAliasBuffersCount;
+             requestValid &= meta.ReceiveBuffersCount == _outMapAliasBuffersCount;
+diff --git a/src/Ryujinx.Horizon/Sdk/Socket/Impl/ManagedSocket.cs b/src/Ryujinx.Horizon/Sdk/Socket/Impl/ManagedSocket.cs
+index 04fd6a308178dae484da2a9fc18322ab8a0d7e3a..3571cdcf8c1492db164f9dc204d4f76171953088 100644
+--- a/src/Ryujinx.Horizon/Sdk/Socket/Impl/ManagedSocket.cs
++++ b/src/Ryujinx.Horizon/Sdk/Socket/Impl/ManagedSocket.cs
+@@ -105,7 +105,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             {
+                 newSocket = null;
+ 
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+ 
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
+@@ -122,12 +122,21 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
+         }
+ 
++        // "Nothing there yet" is the ordinary answer of a non-blocking socket, and games ask every frame.
++        private static void LogException(SocketException exception)
++        {
++            if (exception.SocketErrorCode != SocketError.WouldBlock)
++            {
++                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++            }
++        }
++
+         public void Close()
+         {
+             Socket.Close();
+@@ -153,7 +162,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                     
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
+@@ -184,7 +193,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
+@@ -205,7 +214,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
+@@ -231,10 +240,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                if (exception.SocketErrorCode != SocketError.WouldBlock || !shouldBlockAfterOperation)
+-                {
+-                    Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
+-                }
++                LogException(exception);
+                 
+                 receiveSize = -1;
+ 
+@@ -281,10 +287,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                if (exception.SocketErrorCode != SocketError.WouldBlock || !shouldBlockAfterOperation)
+-                {
+-                    Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
+-                }
++                LogException(exception);
+                 
+                 receiveSize = -1;
+ 
+@@ -309,7 +312,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 sendSize = -1;
+ 
+@@ -327,7 +330,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 sendSize = -1;
+ 
+@@ -366,7 +369,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
+@@ -414,7 +417,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
+@@ -548,7 +551,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
+@@ -588,7 +591,7 @@ namespace Ryujinx.Horizon.Sdk.Socket.Impl
+             }
+             catch (SocketException exception)
+             {
+-                Logger.Warning?.Print(LogClass.ServiceBsd, $"Socket Exception: {exception}");
++                LogException(exception);
+                 
+                 return WinSockHelper.ConvertError((WsaError)exception.ErrorCode);
+             }
 diff --git a/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs b/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs
 index 685ab68d5d84567555757a83792e40c2fb46dba7..7681a91ef5a04d6308d91683188770274c237eed 100644
 --- a/src/Ryujinx.Horizon/Sdk/Socket/Types/TimeVal.cs
@@ -1828,6 +2221,18 @@ index 685ab68d5d84567555757a83792e40c2fb46dba7..7681a91ef5a04d6308d9168318877027
      public struct TimeVal
      {
          public ulong TvSec;
+diff --git a/src/Ryujinx.Horizon/Sdk/Visrv/Types/DestinationScalingMode.cs b/src/Ryujinx.Horizon/Sdk/Visrv/Types/DestinationScalingMode.cs
+index 685dc488b5aef5060aaa700550ccb6a2c0d93ab8..d0daaba234ce6e594d35cc1c46ce68fbbfd06146 100644
+--- a/src/Ryujinx.Horizon/Sdk/Visrv/Types/DestinationScalingMode.cs
++++ b/src/Ryujinx.Horizon/Sdk/Visrv/Types/DestinationScalingMode.cs
+@@ -1,6 +1,6 @@
+ namespace Ryujinx.Horizon.Sdk.Visrv.Types
+ {
+-    public enum DestinationScalingMode
++    public enum DestinationScalingMode : ulong
+     {
+         Freeze,
+         ScaleToWindow,
 diff --git a/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs b/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs
 index 4ed02f33a7a352fbcf8eb620a056cd9366206238..0eea0391c154b301621739c5a8aec3292cb275f2 100644
 --- a/src/Ryujinx.Horizon/Services/AppletManager/Am/Ipc/ApplicationFunctions.cs
@@ -2093,6 +2498,34 @@ index e8c786c2e2221e671f920551ef25cd09f2bbf960..843a71b2dfce31e7d0200bc8b26db747
              using SharedRef<LibHac.Fs.IStorage> sharedStorage = new(strg);
              using SharedRef<LibHac.FsSrv.Sf.IStorage> sfStorage = new(new LibHac.FsSrv.Impl.StorageInterfaceAdapter(ref sharedStorage.Ref));
  
+diff --git a/src/Ryujinx.Horizon/Services/Glue/Arp/ArpIpcServer.cs b/src/Ryujinx.Horizon/Services/Glue/Arp/ArpIpcServer.cs
+index 8c2d86fb1fefd0a72b2686fda5e5c77b67ea8949..6d3ad5c3ed9396e002f652b5eea31bda4655cea5 100644
+--- a/src/Ryujinx.Horizon/Services/Glue/Arp/ArpIpcServer.cs
++++ b/src/Ryujinx.Horizon/Services/Glue/Arp/ArpIpcServer.cs
+@@ -1,5 +1,3 @@
+-using LibHac.Common;
+-using Ryujinx.Horizon.Common;
+ using Ryujinx.Horizon.Sdk.Arp;
+ using Ryujinx.Horizon.Sdk.Arp.Detail;
+ using Ryujinx.Horizon.Sdk.Sf.Hipc;
+@@ -41,9 +39,6 @@ namespace Ryujinx.Horizon.Services.Glue.Arp
+             Writer writer = new(_applicationInstanceManager);
+             Writer = writer;
+             
+-            SharedRef<LibHac.Arp.Impl.IReader> arpIReader = new(reader);
+-            LibHacHorizonManager.RyujinxClient.Sm.RegisterService(new LibHacIReaderServiceObject(ref arpIReader), "arp:r").ThrowIfFailure();
+-            
+             _serverManager.RegisterObjectForServer(reader, ServiceName.Encode("arp:r"), ArpRMaxSessionsCount);
+             _serverManager.RegisterObjectForServer(writer, ServiceName.Encode("arp:w"), ArpWMaxSessionsCount);
+         }
+@@ -62,7 +57,6 @@ namespace Ryujinx.Horizon.Services.Glue.Arp
+         {
+             Reader = null;
+             Writer = null;
+-            LibHacHorizonManager.RyujinxClient.Sm.UnregisterService("arp:r").ThrowIfFailure();
+             _applicationInstanceManager.Dispose();
+             _serverManager.Dispose();
+         }
 diff --git a/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/StaticService.cs b/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/StaticService.cs
 index 9ebaf63995d4e6de868997ff41cfa617e84c9890..76a5ac287a7677b951de423b693a14fefd672a7c 100644
 --- a/src/Ryujinx.Horizon/Services/Glue/Time/Ipc/StaticService.cs
@@ -2132,6 +2565,28 @@ index 6e6a0033871a967cf95d7a1358a33a3fa31b8655..61f5fb9ad57dcd92a5df4c04ffa16cc7
  
              HidSharedMem = new KSharedMemory(HidStorage, 0, 0, KMemoryPermission.Read);
  
+diff --git a/src/Ryujinx.Horizon/Services/Hid/Hid/Ipc/HidServer.cs b/src/Ryujinx.Horizon/Services/Hid/Hid/Ipc/HidServer.cs
+index 74f4214342c270025a23f6410e5080871392ff8c..09a708dd9de5ea92f94a8e9c2a49e0c110db8e56 100644
+--- a/src/Ryujinx.Horizon/Services/Hid/Hid/Ipc/HidServer.cs
++++ b/src/Ryujinx.Horizon/Services/Hid/Hid/Ipc/HidServer.cs
+@@ -863,12 +863,14 @@ namespace Ryujinx.Horizon.Services.Hid.Hid.Ipc
+         // SetNpadJoyHoldType(nn::applet::AppletResourceUserId, ulong NpadJoyHoldType)
+         public HidResult SetNpadJoyHoldType(
+             [ClientProcessId] ulong pid,
+-            NpadJoyHoldType npadJoyHoldType,
+-            AppletResourceUserId appletResourceUserId)
++            AppletResourceUserId appletResourceUserId,
++            NpadJoyHoldType npadJoyHoldType)
+         {
+             if (npadJoyHoldType > NpadJoyHoldType.Horizontal)
+             {
+-                throw new InvalidOperationException($"{nameof(npadJoyHoldType)} contains an invalid value: {npadJoyHoldType}");
++                Logger.Warning?.Print(LogClass.ServiceHid, $"Invalid hold type: {npadJoyHoldType}");
++
++                return HidResult.InvalidNpadDeviceType;
+             }
+ 
+             foreach (PlayerIndex playerIndex in HidService.HidImpl.Npads.GetSupportedPlayers())
 diff --git a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs b/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
 index e51d655ffc14a514435d9486e5782155aa24b395..c5855e6607b3882d68d9763d657e64da5f82a2cf 100644
 --- a/src/Ryujinx.Horizon/Services/Ldn/Ldn/Ipc/UserLocalCommunicationService.cs
@@ -2491,6 +2946,36 @@ index 3bbd9c4e6e35d9e74634b6fb306c5c1855c90595..fee507490d8545fe1f25309d423b0948
  #pragma warning restore IDE0055
          }
  
+diff --git a/src/Ryujinx.Horizon/Services/SharedDatabase/SharedDatabaseService.cs b/src/Ryujinx.Horizon/Services/SharedDatabase/SharedDatabaseService.cs
+index cd76f7ebe8894d25d92098848f7c0b77bd9677e2..7071c4918eb5179b36f06ebaf087bcb6b3717076 100644
+--- a/src/Ryujinx.Horizon/Services/SharedDatabase/SharedDatabaseService.cs
++++ b/src/Ryujinx.Horizon/Services/SharedDatabase/SharedDatabaseService.cs
+@@ -19,12 +19,24 @@ namespace Ryujinx.Horizon.Services.SharedDatabase
+         private static PlIpcServer _plServer;
+         
+         public static DatabaseImpl Database;
++
++        // The Mii save stays mounted for as long as the app runs, so its owner has to live as long.
++        private static DatabaseImpl _database;
+         
+         public static HorizonClient SdbClient { get; set; }
+         
+         protected override void Run()
+         {
+-            Database = new DatabaseImpl();
++            if (_database == null)
++            {
++                _database = new DatabaseImpl();
++            }
++            else
++            {
++                _database.Load();
++            }
++
++            Database = _database;
+             
+             _avmServer = IpcServer.Create<AvmIpcServer>(this);
+             _miiServer = IpcServer.Create<MiiIpcServer>(this);
 diff --git a/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs b/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs
 index 6aea8e62ff240169383d7a798a5a48ae6c54d18a..4ee3b5456e80e1d7d613c9c7bfb740171a5dbf28 100644
 --- a/src/Ryujinx.Horizon/Services/Sm/ServiceManager.cs

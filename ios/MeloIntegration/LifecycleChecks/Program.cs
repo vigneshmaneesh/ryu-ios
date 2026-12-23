@@ -45,6 +45,12 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Ryujinx.Horizon.Sdk.Mii;
+using Ryujinx.Horizon.Sdk.Mii.Types;
+using Ryujinx.Horizon.Sdk.Arp.Types;
+using Ryujinx.Horizon.Services.Bcat;
+using Ryujinx.Horizon.Services.Glue.Arp;
+using Ryujinx.Horizon.Services.SharedDatabase;
 using System.Threading;
 using Switch = Ryujinx.HLE.Switch;
 
@@ -119,6 +125,7 @@ for (int session = 1; session <= Settled + Rapid; session++)
     using var served = new ManualResetEventSlim();
     if (session <= Settled)
     {
+        KeepsData(session);
         StartGame(device, sm => { UseServices(device, sm); served.Set(); });
         Expect(served.Wait(15000), "stand-in game finished with the services");
     }
@@ -203,6 +210,31 @@ static void StartGame(Switch device, Action<SmApi> body)
     game.Start(44, 0x1000).AbortOnFailure();
 }
 
+// What has to be right again in the second and every later game of one app run.
+static void KeepsData(int session)
+{
+    DatabaseImpl miis = SharedDatabaseService.Database;
+    DatabaseSessionMetadata access = miis.CreateSessionMetadata(new SpecialMiiKeyCode());
+    int stored = miis.GetCount(access, SourceFlag.Database);
+    Expect(stored == session - 1, $"game {session} found {stored} stored Miis");
+    MiiResult added = miis.AddOrReplace(access, StoreData.BuildDefault(new UtilityImpl(), (uint)session));
+    Expect(added == MiiResult.Success, $"Mii stored: {added}");
+
+    ulong title = 0x0100000000010000 + (ulong)session * 0x10000, pid = 0x1000 + (ulong)session;
+    ArpIpcServer.Writer.AcquireRegistrar(out var registrar);
+    registrar.SetApplicationLaunchProperty(new ApplicationLaunchProperty { ApplicationId = new(title) });
+    registrar.SetApplicationControlProperty(new Ryujinx.Horizon.Sdk.Ns.Types.ApplicationControlProperty());
+    ArpIpcServer.Writer.AcquireApplicationProcessPropertyUpdater(out var updater, 0);
+    updater.SetApplicationProcessProperty(pid, new ApplicationProcessProperty());
+    LibHac.Common.SharedRef<LibHac.Arp.Impl.IReader> reader = default;
+    LibHac.Result found = BcatService.BcatClient.Sm.GetService(ref reader, "arp:r");
+    Expect(found.IsSuccess(), "title lookup found");
+    Expect(keptReader == null || ReferenceEquals(keptReader, reader.Get), "one title lookup for the whole app run");
+    keptReader = reader.Get;
+    keptReader.GetApplicationLaunchProperty(out LibHac.Arp.ApplicationLaunchProperty launched, pid).ThrowIfFailure();
+    Expect(launched.ApplicationId.Value == title, $"game {session} looked up as {launched.ApplicationId.Value:X16}");
+}
+
 static void UseServices(Switch device, SmApi sm)
 {
     const HipcBufferFlags In = HipcBufferFlags.In, Out = HipcBufferFlags.Out, Pointer = HipcBufferFlags.Pointer, Map = HipcBufferFlags.MapAlias, Auto = HipcBufferFlags.AutoSelect;
@@ -242,6 +274,18 @@ static void UseServices(Switch device, SmApi sm)
         Call("keyboard map", Open("set"), command, [], flags: [Out | Map | HipcBufferFlags.FixedSize], buffers: [new(keys, 0x1000)]);
         Expect(self.CpuMemory.Read<byte>(keys) == start, $"keyboard map {command} starts with {self.CpuMemory.Read<byte>(keys)}");
     }
+
+    // The console sends the applet first. Applet numbers count up, and 2 once ended the app.
+    int pads = Open("hid");
+    foreach (int hold in (int[])[0, 1, 0])
+    {
+        Call("hold type", pads, 120, [2, 0, hold, 0], pid: true);
+        Expect(Word(Call("hold type answer", pads, 121, [2, 0], pid: true)) == hold, $"hold type {hold} kept");
+    }
+    // A process ID that a command does not need is accepted.
+    Call("battery level with process ID", Open("psm"), 0, [], pid: true);
+    CmifResponse scaling = Call("scaling mode", Call("display", Open("vi:m"), 2, [1]).MoveHandles[0], 2102, [2, -1, -1, -1, -1, -1, -1, -1]); // Leftovers must not show in the answer.
+    Expect(scaling.Data.Length >= 8 && Word(scaling, 1) == 0, "scaling mode answered in 64 bits");
 
     // Closing one connection must leave the others working.
     int addOns = Open("aoc:u"), addOnsClosed = Open("aoc:u");
@@ -381,6 +425,12 @@ static Result Send(int session, uint command, int[] arguments, bool sendPid = fa
 
 static void ExpectLayout(string type, int command, params int[] offsets)
 {
+    // Ahead-of-time builds drop the private field names this reads; the ordinary run covers it.
+    if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+    {
+        return;
+    }
+
     const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
     var service = (IServiceObject)RuntimeHelpers.GetUninitializedObject(typeof(ServiceTable).Assembly.GetType(type, true));
     object processor = typeof(CommandHandler).GetField("_processor", Hidden).GetValue(service.GetCommandHandlers().Item1[command]);
@@ -456,4 +506,9 @@ sealed class NoRenderer : IRenderer
     public void SetInterruptAction(Action<Action> interruptAction) { }
     public void Screenshot() { }
     public void Dispose() { }
+}
+
+partial class Program
+{
+    static LibHac.Arp.Impl.IReader keptReader;
 }
