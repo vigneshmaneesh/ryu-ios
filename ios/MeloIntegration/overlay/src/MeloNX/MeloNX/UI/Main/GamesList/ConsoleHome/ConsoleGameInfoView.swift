@@ -13,6 +13,7 @@ struct ConsoleGameInfoView: View {
     @Namespace private var cursor
     @State private var focus = 0
     @State private var sizeLabel = "—"
+    @State private var speed: SpeedReport?
     @State private var notice: String?
     @State private var noticeID = 0
     @State private var edge = 0
@@ -69,6 +70,13 @@ struct ConsoleGameInfoView: View {
             }
         }
         rows.append(.info("location", "Location", value: location))
+        // Last, so that loading it does not move the row under the cursor.
+        if let speed {
+            rows.append(.info("speed", "Speed Last Session", value: speed.speedText))
+            rows.append(.info("stutters", "Stutters Last Session", value: speed.stuttersText))
+            rows.append(.info("slowdowns", "Slowdowns Last Session", value: speed.slowdownsText))
+            rows.append(.info("heat", "Heat Last Session", value: speed.heatText))
+        }
         return rows
     }
 
@@ -124,6 +132,7 @@ struct ConsoleGameInfoView: View {
             notice = nil
         }
         .task(id: game.fileURL) {
+            speed = SpeedReport.load(documents: URL.documentsDirectory.path, titleId: game.titleId)
             let url = game.fileURL
             let size = await Task.detached(priority: .utility) {
                 let scoped = url.startAccessingSecurityScopedResource()

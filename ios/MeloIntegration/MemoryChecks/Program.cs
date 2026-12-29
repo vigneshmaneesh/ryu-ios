@@ -78,5 +78,6 @@ FrameLimitChecks.Run();
 InputRoutingChecks.Run();
 ThreadPriorityChecks.Run();
 ModSwitchChecks.Run();
+SpeedReportChecks.Run(); // After ModSwitchChecks, which sets the data folder.
 
 sealed class TestStartupFailure : Exception { }

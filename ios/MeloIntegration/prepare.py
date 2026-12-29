@@ -814,6 +814,7 @@ def prepare(offline=False):
     remove_airplay(swift)
     apply_mod_switches(swift)
     apply_launch_game_match(swift)
+    apply_session_data(swift)
     apply_ldn_unicast_discovery(swift)
     # The host menu is revealed only by a narrow top-edge strip above gameplay.
     # Replace the old hide switch, including existing saved values.
@@ -948,6 +949,8 @@ def prepare(offline=False):
                       console_settings_layout='compact phone settings rows, category rail, adaptive values and description strip',
                       game_thread_priority='engine threads a running game waits for carry an iOS quality-of-service class; switch in Settings > System',
                       engine_instruction_set='NativeAOT compiled with ARMv8.1 atomics (lse)',
+                      pipeline_cache='one Vulkan pipeline cache per game, also saved when the game is paused or the app leaves the screen',
+                      speed_report='causes of slow frames, saved per game and shown in Game Info',
                       mod_switches='Mod Manager on/off choices are written to the engine mods.json at every launch',
                       launch_game_shortcut='matches the game name instead of comparing it with title IDs',
                       menu_buttons='A confirms and B goes back in console and classic menus, independently of gameplay remaps',
@@ -1545,7 +1548,8 @@ def apply_switch_vsync_frame_limit(swift):
         internal static long GetTimingRemainder(long elapsed, long interval, bool limitTo60) =>
             limitTo60 ? 0 : Math.Min(elapsed - interval, interval * 3);''')
     edit(composer, 'SetUnboundedPresentMode(_swapInterval == 0);',
-         'SetUnboundedPresentMode(_swapInterval == 0 && !HasSwitchFrameLimit);')
+         'SetUnboundedPresentMode(_swapInterval == 0 && !HasSwitchFrameLimit);\n'
+         '            SpeedReport.SetTarget(swapInterval > 0 ? (double)TargetVSyncInterval / swapInterval : 0);')
     edit(composer, '''                long ticks = PerformanceCounter.ElapsedTicks;
 
                 if (_swapInterval == 0)''', '''                long ticks = PerformanceCounter.ElapsedTicks;
@@ -1619,6 +1623,7 @@ def apply_switch_vsync_frame_limit(swift):
                 {
                     _accumulatedFrameTime[frameType] += currentFrameTime - previousFrameTime;
                     _framesRendered[frameType]++;
+                    SpeedReport.RecordFrame(currentFrameTime - previousFrameTime);
                 }
             }
         }''')
@@ -1916,7 +1921,8 @@ def apply_metal_fx_presentation():
          '''                // synchronously during game startup.
                 long waitStart = Stopwatch.GetTimestamp();
                 cbs.GetFence().Wait();
-                metalFxWaitMs = Stopwatch.GetElapsedTime(waitStart).TotalMilliseconds;''')
+                metalFxWaitMs = Stopwatch.GetElapsedTime(waitStart).TotalMilliseconds;
+                SpeedReport.MoveToPresenting(waitStart);''')
     edit(window, '                    _metalFxScalingFilter.Encode();',
          '                    _metalFxScalingFilter.Encode(metalFxWaitMs);')
 
@@ -2444,6 +2450,15 @@ def apply_mod_switches(swift):
     }
 }
 ''')
+
+def apply_session_data(swift):
+    '''The engine side is GameSession.cs, SpeedReport.cs and PipelineCacheManager.cs; the app side SessionData.swift.'''
+    controller = swift + 'Core/RyujinxController.swift'
+    edit(controller, '            Ryujinx.togglePauseEmulation(_isPaused)\n',
+         '''            Ryujinx.togglePauseEmulation(_isPaused)
+            if newValue, isRunning.isRunning() { SessionData.save() }
+''')
+    edit(controller, '        MetalFxBridge.beginSession()\n', '        MetalFxBridge.beginSession()\n        SessionData.watchHeat()\n')
 
 def apply_launch_game_match(swift):
     '''Upstream compared the game's name with title IDs, which always "found" an arbitrary game.'''

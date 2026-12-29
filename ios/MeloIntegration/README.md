@@ -42,6 +42,17 @@ a running game waits for call `HostThreadPriority`, because .NET ignores thread
 priorities on iOS. When a Ryubing update adds a thread that holds a kernel or audio
 lock, or that games wait for, mark it as well: an unmarked one ranks below its waiters.
 
+Each game has its own Vulkan pipeline cache in `games/<title ID>/cache/vulkan`
+(`GameSession.cs`, `PipelineCacheManager.cs`), because loading a cache compiles
+everything in it. It is saved at the end of a game and when the game is paused or the
+app leaves the screen (`SessionData.swift`).
+
+`SpeedReport.cs` times what the engine waits for (shaders, the graphics chip, game code,
+memory clean-up) and writes `games/<title ID>/speed-report.json` after a session of at
+least 30 seconds. Game Info shows it. `speed-report-sample.json` keeps the engine's and
+the app's idea of the file the same. Waits are timed with `SpeedReport.Start`/`Stop`;
+time only waits that a frame depends on.
+
 Builds do not download from the upstream hosts. Each Ryubing version has a branch
 in this repository, `upstream-pins-<version>`, that holds the source trees
 (parents: MeloNX, Ryubing, and their automatic merge). Trees are checked by hash.

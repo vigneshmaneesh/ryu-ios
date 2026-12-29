@@ -77,6 +77,47 @@ index e3f91c8916af29c1580f4a847549d40a51cf45be..14e772e2115f992fd85ce7af84fe9881
              try
              {
                  foreach (T item in _queue.GetConsumingEnumerable(_cts.Token))
+diff --git a/src/Ryujinx.Common/GameSession.cs b/src/Ryujinx.Common/GameSession.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..57b74754d2fff676895d02780af1b69b023ddc0d
+--- /dev/null
++++ b/src/Ryujinx.Common/GameSession.cs
+@@ -0,0 +1,35 @@
++using Ryujinx.Common.Configuration;
++using System;
++using System.IO;
++
++namespace Ryujinx.Common
++{
++    /// <summary>
++    /// The running game's own data folder, and a way for the app to have unsaved data written early.
++    /// </summary>
++    public static class GameSession
++    {
++        /// <summary>Folder of the running game ("games/{title ID}"), or null for homebrew without an ID.</summary>
++        public static string DataPath { get; private set; }
++
++        /// <summary>Raised on a background thread when the game is paused or the app leaves the screen.</summary>
++        public static event Action Saving;
++
++        public static void Begin(string titleId)
++        {
++            DataPath = string.IsNullOrEmpty(titleId) || string.IsNullOrEmpty(AppDataManager.GamesDirPath)
++                ? null
++                : Path.Combine(AppDataManager.GamesDirPath, titleId.ToLowerInvariant());
++
++            SpeedReport.Begin();
++        }
++
++        public static void Save()
++        {
++            Saving?.Invoke();
++            SpeedReport.Save();
++        }
++
++        public static void End() => SpeedReport.End();
++    }
++}
 diff --git a/src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs b/src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs
 index 3569dd968b85d1bdd8ebd8bf66babbb096d1c009..954dd2f88050f8b830438231d6bb0fe7380eac8c 100644
 --- a/src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs
@@ -95,6 +136,413 @@ index 3569dd968b85d1bdd8ebd8bf66babbb096d1c009..954dd2f88050f8b830438231d6bb0fe7
                  _newWaitEvent.WaitOne();
  
                  while (_running)
+diff --git a/src/Ryujinx.Common/SpeedReport.cs b/src/Ryujinx.Common/SpeedReport.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..639810b8d94807a9ea2a86bfc80bd94e442abcf8
+--- /dev/null
++++ b/src/Ryujinx.Common/SpeedReport.cs
+@@ -0,0 +1,401 @@
++using Ryujinx.Common.Logging;
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.IO;
++using System.Linq;
++using System.Threading;
++
++namespace Ryujinx.Common
++{
++    /// <summary>
++    /// Finds out what the slow frames of a play session were waiting for, and saves it for the app to show.
++    /// </summary>
++    /// <remarks>
++    /// A slow frame counts towards a cause when the engine spent a good part of the delay waiting for it.
++    /// Without such a wait the processor was busy, with either the game's code or graphics emulation.
++    /// </remarks>
++    public static class SpeedReport
++    {
++        public enum Wait
++        {
++            /// <summary>Translating and compiling shaders and pipelines.</summary>
++            Shaders,
++            /// <summary>The graphics chip finishing earlier work.</summary>
++            Graphics,
++            /// <summary>Translating game code that runs for the first time.</summary>
++            Code,
++            /// <summary>Handing the finished picture to the screen. Some of this is normal in every frame.</summary>
++            Presenting,
++        }
++
++        private const int Collections = 4;
++        private const int Waits = 5;
++
++        // The causes are in the order of the report: shaders, graphics, code, memory and processor.
++        private const int Memory = 3;
++        private const int Processor = 4;
++        private const int Causes = 5;
++
++        private const int WindowFrames = 600;
++        private const int MinimumWindowFrames = 60;
++        private const double MinimumReportMs = 30_000;
++        private const double HitchMs = 100;
++        private const double LoadingMs = 1_000;
++        private const int HotLevel = 2;
++
++        private static readonly Lock _lock = new();
++        private static readonly long[] _waitedTicks = new long[Collections];
++
++        private static readonly double[] _frameMs = new double[WindowFrames];
++        private static readonly double[] _sortedMs = new double[WindowFrames];
++        private static readonly double[,] _frameWaits = new double[WindowFrames, Waits];
++        private static readonly double[] _frameTargets = new double[WindowFrames];
++        private static int _frames;
++
++        private static volatile bool _recording;
++        private static bool _skipNext;
++        private static readonly double[] _seen = new double[Waits];
++        private static double _targetMs;
++
++        private static double _totalMs;
++        private static long _totalFrames;
++        private static double _worstMs;
++        private static readonly Dictionary<int, (double Ms, long Frames)> _speeds = [];
++        private static readonly double[] _lostMs = new double[Causes];
++        private static readonly int[] _hitches = new int[Causes];
++        private static readonly double[] _totalWaits = new double[Waits];
++        private static readonly List<double> _windowFps = [];
++        private static double _busySum;
++        private static long _busySamples;
++        private static int _translations;
++        private static int _fullCollections;
++
++        private static volatile int _heat;
++        private static int _hottest;
++        private static double _hotMs;
++
++        /// <summary>Returns a start time for <see cref="Stop"/>, or 0 while nothing is being recorded.</summary>
++        public static long Start() => _recording ? Stopwatch.GetTimestamp() : 0;
++
++        public static void Stop(Wait wait, long start)
++        {
++            if (start != 0)
++            {
++                Interlocked.Add(ref _waitedTicks[(int)wait], Stopwatch.GetTimestamp() - start);
++
++                if (wait == Wait.Code)
++                {
++                    Interlocked.Increment(ref _translations);
++                }
++            }
++        }
++
++        /// <summary>Counts a wait that was timed as <see cref="Wait.Graphics"/> as part of presenting instead.</summary>
++        public static void MoveToPresenting(long start)
++        {
++            if (_recording)
++            {
++                long ticks = Stopwatch.GetTimestamp() - start;
++
++                Interlocked.Add(ref _waitedTicks[(int)Wait.Graphics], -ticks);
++                Interlocked.Add(ref _waitedTicks[(int)Wait.Presenting], ticks);
++            }
++        }
++
++        /// <param name="framesPerSecond">The speed the game asks for, or 0 when it asks for none</param>
++        public static void SetTarget(double framesPerSecond)
++        {
++            lock (_lock)
++            {
++                _targetMs = framesPerSecond > 0 ? 1000 / framesPerSecond : 0;
++            }
++        }
++
++        public static void Begin()
++        {
++            lock (_lock)
++            {
++                Array.Clear(_waitedTicks);
++                Array.Clear(_lostMs);
++                Array.Clear(_hitches);
++                Array.Clear(_totalWaits);
++                _windowFps.Clear();
++                _speeds.Clear();
++                _frames = 0;
++                _totalMs = _worstMs = _hotMs = _busySum = 0;
++                _totalFrames = _busySamples = 0;
++                _translations = 0;
++                _fullCollections = GC.CollectionCount(2);
++                _hottest = _heat;
++                _skipNext = true;
++                _recording = true;
++            }
++        }
++
++        /// <summary>The time spent paused must not look like one very slow frame.</summary>
++        public static void SkipNextFrame()
++        {
++            lock (_lock)
++            {
++                _skipNext = true;
++            }
++        }
++
++        /// <param name="level">0 normal, 1 warm, 2 hot (iOS slows the device down), 3 critical</param>
++        public static void SetHeat(int level)
++        {
++            lock (_lock)
++            {
++                _heat = level;
++
++                if (_recording)
++                {
++                    _hottest = Math.Max(_hottest, level);
++                    Logger.Notice.Print(LogClass.Application, $"Device heat level is now {level} of 3.");
++                }
++            }
++        }
++
++        /// <param name="percent">Share of the time the graphics emulation thread was working</param>
++        public static void RecordGraphicsBusy(double percent)
++        {
++            lock (_lock)
++            {
++                _busySum += percent;
++                _busySamples++;
++            }
++        }
++
++        /// <summary>Records the time between two frames of the game.</summary>
++        public static void RecordFrame(double seconds)
++        {
++            if (!_recording)
++            {
++                return;
++            }
++
++            lock (_lock)
++            {
++                Span<double> waits = stackalloc double[Waits];
++
++                for (int i = 0; i < Collections; i++)
++                {
++                    waits[i] = Interlocked.Read(ref _waitedTicks[i]) * 1000.0 / Stopwatch.Frequency;
++                }
++
++                waits[Collections] = GC.GetTotalPauseDuration().TotalMilliseconds;
++
++                for (int i = 0; i < Waits; i++)
++                {
++                    double total = waits[i];
++                    waits[i] = Math.Max(0, total - _seen[i]);
++                    _seen[i] = total;
++                }
++
++                if (_skipNext)
++                {
++                    _skipNext = false;
++                    return;
++                }
++
++                _frameMs[_frames] = seconds * 1000;
++                _frameTargets[_frames] = _targetMs;
++
++                for (int i = 0; i < Waits; i++)
++                {
++                    _frameWaits[_frames, i] = waits[i];
++                }
++
++                if (++_frames == WindowFrames)
++                {
++                    CloseWindow();
++                }
++            }
++        }
++
++        private static void CloseWindow()
++        {
++            int count = _frames;
++            _frames = 0;
++
++            // For games that ask for no particular speed: judged by the quicker frames.
++            Array.Copy(_frameMs, _sortedMs, count);
++            Array.Sort(_sortedMs, 0, count);
++            double quick = _sortedMs[count / 4];
++            double guess = quick < 28 ? 1000.0 / 60 : quick < 42 ? 1000.0 / 30 : 1000.0 / 20;
++
++            double windowMs = 0;
++            double lateMs = 0;
++            double lostMs = 0;
++            int windowFrames = 0;
++            Span<double> lost = stackalloc double[Causes];
++
++            for (int frame = 0; frame < count; frame++)
++            {
++                double ms = _frameMs[frame];
++                double target = _frameTargets[frame] > 0 ? _frameTargets[frame] : guess;
++                bool hitch = false;
++
++                if (ms > target * 1.35)
++                {
++                    int cause = FindCause(frame, ms, target);
++
++                    if (ms > LoadingMs && cause == Processor)
++                    {
++                        continue; // The game showed nothing new for a while, most likely a loading screen.
++                    }
++
++                    hitch = ms >= HitchMs && ms >= target * 3;
++
++                    if (hitch)
++                    {
++                        _hitches[cause]++;
++                    }
++                    else
++                    {
++                        lost[cause] += ms - target;
++                        lostMs += ms - target;
++                    }
++                }
++
++                if (!hitch)
++                {
++                    lateMs += ms - target;
++                }
++
++                for (int i = 0; i < Waits; i++)
++                {
++                    _totalWaits[i] += _frameWaits[frame, i];
++                }
++
++                int targetFps = (int)Math.Round(1000 / target);
++                (double playedMs, long frames) = _speeds.GetValueOrDefault(targetFps);
++                _speeds[targetFps] = (playedMs + ms, frames + 1);
++
++                _worstMs = Math.Max(_worstMs, ms);
++                windowMs += ms;
++                windowFrames++;
++            }
++
++            if (windowMs > 0)
++            {
++                // A late frame followed by early ones is unevenness, not lost time.
++                double share = lostMs > 0 ? Math.Clamp(lateMs / lostMs, 0, 1) : 0;
++
++                for (int cause = 0; cause < Causes; cause++)
++                {
++                    _lostMs[cause] += lost[cause] * share;
++                }
++
++                _totalMs += windowMs;
++                _totalFrames += windowFrames;
++                _windowFps.Add(windowFrames * 1000.0 / windowMs);
++
++                if (_heat >= HotLevel)
++                {
++                    _hotMs += windowMs;
++                }
++            }
++        }
++
++        private static int FindCause(int frame, double ms, double target)
++        {
++            // Showing the picture always takes some waiting, also in frames that are late for another reason.
++            // It is to blame when it fills the frame, or when the frame would have been on time without it.
++            double presenting = _frameWaits[frame, (int)Wait.Presenting];
++            bool heldUp = presenting >= ms / 2 || ms - presenting <= target;
++            double threshold = (ms - target) * 0.4;
++
++            Span<double> waits =
++            [
++                _frameWaits[frame, (int)Wait.Shaders],
++                _frameWaits[frame, (int)Wait.Graphics] + (heldUp ? presenting : 0),
++                _frameWaits[frame, (int)Wait.Code],
++                _frameWaits[frame, Collections],
++            ];
++
++            int cause = Processor;
++
++            for (int i = 0; i < waits.Length; i++)
++            {
++                if (waits[i] >= threshold)
++                {
++                    threshold = waits[i];
++                    cause = i;
++                }
++            }
++
++            return cause;
++        }
++
++        /// <summary>Writes the report so far, in case the app is closed from the app switcher.</summary>
++        public static void Save()
++        {
++            string json, folder;
++
++            lock (_lock)
++            {
++                if (!_recording)
++                {
++                    return;
++                }
++
++                if (_frames >= MinimumWindowFrames)
++                {
++                    CloseWindow();
++                }
++
++                if (_totalMs < MinimumReportMs)
++                {
++                    return;
++                }
++
++                json = Describe();
++                folder = GameSession.DataPath;
++            }
++
++            Logger.Notice.Print(LogClass.Application, $"Speed report: {json}");
++
++            if (folder == null)
++            {
++                return;
++            }
++
++            try
++            {
++                string path = Path.Combine(folder, "speed-report.json");
++
++                Directory.CreateDirectory(folder);
++                File.WriteAllText(path + ".tmp", json);
++                File.Move(path + ".tmp", path, overwrite: true);
++            }
++            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
++            {
++                Logger.Warning?.Print(LogClass.Application, $"Could not save the speed report: {exception.Message}");
++            }
++        }
++
++        public static void End()
++        {
++            Save();
++            _recording = false;
++        }
++
++        private static string Describe()
++        {
++            // Average speed near the start and the end, to show whether a session slowed down over time.
++            int edge = Math.Clamp(_windowFps.Count / 2, 1, 6);
++
++            // Menus often run at another speed than the game: describe the one that was played longest.
++            (int target, (double playedMs, long frames)) = _speeds.MaxBy(speed => speed.Value.Ms);
++
++            return FormattableString.Invariant($$"""
++                {"version":1,"date":{{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}},"playedSeconds":{{_totalMs / 1000:0}},"averageFps":{{frames * 1000.0 / playedMs:0.0}},"targetFps":{{target}},"startFps":{{_windowFps.Take(edge).Average():0.0}},"endFps":{{_windowFps.TakeLast(edge).Average():0.0}},"worstFrameMs":{{_worstMs:0}},"hitches":{{Table(_hitches.Select(value => (double)value).ToArray())}},"lostMs":{{Table(_lostMs)}},"graphicsWaitMsPerFrame":{{_totalWaits[(int)Wait.Graphics] / _totalFrames:0.00}},"presentWaitMsPerFrame":{{_totalWaits[(int)Wait.Presenting] / _totalFrames:0.00}},"shaderWaitMs":{{_totalWaits[(int)Wait.Shaders]:0}},"codeWaitMs":{{_totalWaits[(int)Wait.Code]:0}},"codeTranslations":{{_translations}},"memoryPauseMs":{{_totalWaits[Collections]:0}},"fullCollections":{{GC.CollectionCount(2) - _fullCollections}},"graphicsBusyPercent":{{(_busySamples == 0 ? 0 : _busySum / _busySamples):0}},"hottest":{{_hottest}},"hotSeconds":{{_hotMs / 1000:0}}}
++                """);
++        }
++
++        private static string Table(double[] causes)
++            => FormattableString.Invariant($$"""{"shaders":{{causes[0]:0}},"graphics":{{causes[1]:0}},"code":{{causes[2]:0}},"memory":{{causes[Memory]:0}},"processor":{{causes[Processor]:0}}}""");
++    }
++}
 diff --git a/src/Ryujinx.Common/SystemInterop/HostThreadPriority.cs b/src/Ryujinx.Common/SystemInterop/HostThreadPriority.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..0eff9a2ceef9c353d9b23c2f12fe7fd768e67dfe
@@ -157,10 +605,17 @@ index 0000000000000000000000000000000000000000..0eff9a2ceef9c353d9b23c2f12fe7fd7
 +    }
 +}
 diff --git a/src/Ryujinx.Cpu/LightningJit/Translator.cs b/src/Ryujinx.Cpu/LightningJit/Translator.cs
-index f32d47d6e1f4813afd7af0e75c97033588f63d26..6b5f37ca6647d55a55f077196d5488cd6d2dcff4 100644
+index f32d47d6e1f4813afd7af0e75c97033588f63d26..063f2e1afb163455de1858a60213c273dfadc68b 100644
 --- a/src/Ryujinx.Cpu/LightningJit/Translator.cs
 +++ b/src/Ryujinx.Cpu/LightningJit/Translator.cs
-@@ -14,6 +14,38 @@ using System.Threading;
+@@ -1,5 +1,6 @@
+ using ARMeilleure.Common;
+ using ARMeilleure.Memory;
++using Ryujinx.Common;
+ using Ryujinx.Memory;
+ using Ryujinx.Cpu.Jit;
+ using Ryujinx.Cpu.LightningJit.Cache;
+@@ -14,6 +15,38 @@ using System.Threading;
  
  namespace Ryujinx.Cpu.LightningJit
  {
@@ -199,7 +654,7 @@ index f32d47d6e1f4813afd7af0e75c97033588f63d26..6b5f37ca6647d55a55f077196d5488cd
      public class Translator : IDisposable
      {
          [ThreadStatic] 
-@@ -60,8 +92,7 @@ namespace Ryujinx.Cpu.LightningJit
+@@ -60,8 +93,7 @@ namespace Ryujinx.Cpu.LightningJit
  
              Functions = new TranslatorCache<TranslatedFunction>();
              FunctionTable = functionTable;
@@ -209,6 +664,19 @@ index f32d47d6e1f4813afd7af0e75c97033588f63d26..6b5f37ca6647d55a55f077196d5488cd
  
              FunctionTable.Fill = (ulong)Stubs.SlowDispatchStub;
  
+@@ -180,7 +212,11 @@ namespace Ryujinx.Cpu.LightningJit
+ 
+         private CompiledFunction Compile(ulong address, ExecutionMode mode)
+         {
+-            return AarchCompiler.Compile(CpuPresets.CortexA57, Memory, address, FunctionTable, Stubs.DispatchStub, mode, RuntimeInformation.ProcessArchitecture);
++            long start = SpeedReport.Start();
++            CompiledFunction func = AarchCompiler.Compile(CpuPresets.CortexA57, Memory, address, FunctionTable, Stubs.DispatchStub, mode, RuntimeInformation.ProcessArchitecture);
++            SpeedReport.Stop(SpeedReport.Wait.Code, start);
++
++            return func;
+         }
+ 
+         public void InvalidateJitCacheRegion(ulong address, ulong size)
 diff --git a/src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs b/src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs
 index c31cf999a679fedea8fe0ab18ff626fff2a1bfe6..d30e8ad8fa7c663bbf831e44f1d05edf202f1f02 100644
 --- a/src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs
@@ -529,6 +997,47 @@ index 3c5d5a6b15736d47db986caeee020be1b77f52f4..4238363a9369b4b8239f0ecb81b85339
  
          private const float MemoryScaleFactor = 0.50f;
          private const int UnifiedMemoryDivisor = 16;
+diff --git a/src/Ryujinx.Graphics.Gpu/Shader/ShaderCache.cs b/src/Ryujinx.Graphics.Gpu/Shader/ShaderCache.cs
+index f4a2fac17dc0199f563fa572c9c0208d5356c339..b8efe4357e84f0e8aaba6e0e4dab3bc338a5e863 100644
+--- a/src/Ryujinx.Graphics.Gpu/Shader/ShaderCache.cs
++++ b/src/Ryujinx.Graphics.Gpu/Shader/ShaderCache.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common;
+ using Ryujinx.Common.Configuration;
+ using Ryujinx.Common.Logging;
+ using Ryujinx.Common.Memory;
+@@ -216,6 +217,7 @@ namespace Ryujinx.Graphics.Gpu.Shader
+                 return cpShader;
+             }
+ 
++            long start = SpeedReport.Start();
+             ShaderSpecializationState specState = new(ref computeState);
+             GpuAccessorState gpuAccessorState = new(samplerPoolMaximumId, poolState, computeState, default, specState);
+             GpuAccessor gpuAccessor = new(_context, channel, gpuAccessorState);
+@@ -233,6 +235,7 @@ namespace Ryujinx.Graphics.Gpu.Shader
+             _computeShaderCache.Add(cpShader);
+             EnqueueProgramToSave(cpShader, hostProgram, shaderSourcesArray);
+             _cpPrograms[gpuVa] = cpShader;
++            SpeedReport.Stop(SpeedReport.Wait.Shaders, start);
+ 
+             return cpShader;
+         }
+@@ -323,6 +326,7 @@ namespace Ryujinx.Graphics.Gpu.Shader
+                 return gpShaders;
+             }
+ 
++            long start = SpeedReport.Start();
+             TransformFeedbackDescriptor[] transformFeedbackDescriptors = GetTransformFeedbackDescriptors(ref state);
+ 
+             UpdatePipelineInfo(ref state, ref pipeline, graphicsState, channel);
+@@ -474,6 +478,7 @@ namespace Ryujinx.Graphics.Gpu.Shader
+             }
+ 
+             _gpPrograms[addresses] = gpShaders;
++            SpeedReport.Stop(SpeedReport.Wait.Shaders, start);
+ 
+             return gpShaders;
+         }
 diff --git a/src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs b/src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs
 index 2eaf1db51fc18e5b4483ed9dd13373ce8bcffefb..37beec82f964ac5d58cfd477728dba031b7344dc 100644
 --- a/src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs
@@ -551,6 +1060,198 @@ index 2eaf1db51fc18e5b4483ed9dd13373ce8bcffefb..37beec82f964ac5d58cfd477728dba03
                  while (true)
                  {
                      WorkItem item;
+diff --git a/src/Ryujinx.Graphics.Vulkan/FenceHelper.cs b/src/Ryujinx.Graphics.Vulkan/FenceHelper.cs
+index 9d682bab2b26caa7f830d9427060662fb6b1f160..785837d7787ca026f7e3c6dcb3df06d6cc09cfb9 100644
+--- a/src/Ryujinx.Graphics.Vulkan/FenceHelper.cs
++++ b/src/Ryujinx.Graphics.Vulkan/FenceHelper.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common;
+ using Silk.NET.Vulkan;
+ using System;
+ 
+@@ -19,12 +20,14 @@ namespace Ryujinx.Graphics.Vulkan
+ 
+         public static void WaitAllIndefinitely(Vk api, Device device, ReadOnlySpan<Fence> fences)
+         {
++            long start = SpeedReport.Start();
+             Result result;
+             while ((result = api.WaitForFences(device, (uint)fences.Length, fences, true, DefaultTimeout)) == Result.Timeout)
+             {
+                 // Keep waiting while the fence is not signaled.
+             }
+ 
++            SpeedReport.Stop(SpeedReport.Wait.Graphics, start);
+             result.ThrowOnError();
+         }
+     }
+diff --git a/src/Ryujinx.Graphics.Vulkan/PipelineBase.cs b/src/Ryujinx.Graphics.Vulkan/PipelineBase.cs
+index d0c1b290489819b2040ea37c8b1cd38e0da35f62..a47188cb4ae5729fc49523bbf814c06a27a8e171 100644
+--- a/src/Ryujinx.Graphics.Vulkan/PipelineBase.cs
++++ b/src/Ryujinx.Graphics.Vulkan/PipelineBase.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common;
+ using Ryujinx.Common.Memory;
+ using Ryujinx.Graphics.GAL;
+ using Ryujinx.Graphics.Shader;
+@@ -1825,7 +1826,9 @@ namespace Ryujinx.Graphics.Vulkan
+                             return false;
+                         }
+ 
++                        long start = SpeedReport.Start();
+                         pipeline = _newState.CreateComputePipeline(Gd, Device, _program, PipelineCache);
++                        SpeedReport.Stop(SpeedReport.Wait.Shaders, start);
+                     }
+                 }
+                 else
+@@ -1834,6 +1837,7 @@ namespace Ryujinx.Graphics.Vulkan
+ 
+                     if (!_program.TryGetGraphicsPipeline(ref key, out pipeline))
+                     {
++                        long start = SpeedReport.Start();
+                         Auto<DisposableRenderPass> renderPass = _renderPass;
+ 
+                         if (!canSkipForBackgroundCompile)
+@@ -1886,6 +1890,8 @@ namespace Ryujinx.Graphics.Vulkan
+                         {
+                             pipeline = _newState.CreateGraphicsPipeline(Gd, Device, _program, PipelineCache, renderPass.Get(Cbs).Value);
+                         }
++
++                        SpeedReport.Stop(SpeedReport.Wait.Shaders, start);
+                     }
+                 }
+ 
+@@ -1928,11 +1934,15 @@ namespace Ryujinx.Graphics.Vulkan
+                 return true;
+             }
+ 
++            long start = SpeedReport.Start();
++
+             if (!_program.TryGetInfos(out PipelineShaderStageCreateInfo[] stages, blocking))
+             {
+                 return false;
+             }
+ 
++            SpeedReport.Stop(SpeedReport.Wait.Shaders, start);
++
+             _newState.StagesCount = (uint)stages.Length;
+             stages.CopyTo(_newState.Stages.AsSpan()[..stages.Length]);
+             _programStagesReady = true;
+diff --git a/src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs b/src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs
+index 9fd5aac50c069e89c32e885183f43c1ff0635203..d70fc57debd1ecdd6939fa1439f37b3a3302df44 100644
+--- a/src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs
++++ b/src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs
+@@ -1,7 +1,9 @@
++using Ryujinx.Common;
+ using Ryujinx.Common.Configuration;
+ using Ryujinx.Common.Logging;
+ using Silk.NET.Vulkan;
+ using System;
++using System.Diagnostics;
+ using System.IO;
+ using System.IO.MemoryMappedFiles;
+ using System.Threading;
+@@ -16,6 +18,7 @@ namespace Ryujinx.Graphics.Vulkan
+         private const long MainCacheBudget = TotalCacheBudget / 2;
+         private const long MinimumCacheBudget = 16L * 1024 * 1024;
+         private const long InitialBytesPerPipeline = 128 * 1024;
++        private const int MinimumNewPipelinesToSave = 8;
+ 
+         private sealed class CacheState
+         {
+@@ -174,7 +177,16 @@ namespace Ryujinx.Graphics.Vulkan
+ 
+             if (!string.IsNullOrEmpty(AppDataManager.BaseDirPath))
+             {
+-                _cacheDirectory = Path.Combine(AppDataManager.BaseDirPath, "cache", "vulkan");
++                // One set of files per game: loading a cache compiles everything in it, so a shared one makes
++                // each game wait for the shaders of all the others, until it no longer fits its budget.
++                string sharedDirectory = Path.Combine(AppDataManager.BaseDirPath, "cache", "vulkan");
++
++                _cacheDirectory = GameSession.DataPath != null
++                    ? Path.Combine(GameSession.DataPath, "cache", "vulkan")
++                    : Path.Combine(sharedDirectory, "homebrew");
++
++                DeleteSharedCaches(sharedDirectory);
++
+                 mainCachePath = Path.Combine(_cacheDirectory, $"pipeline-{cacheKey}.vkpc");
+ 
+                 for (int index = 0; index < workerCount; index++)
+@@ -183,6 +195,7 @@ namespace Ryujinx.Graphics.Vulkan
+                 }
+             }
+ 
++            long loadStart = Stopwatch.GetTimestamp();
+             long mainSnapshotBytes;
+             PipelineCache mainCache;
+ 
+@@ -224,7 +237,41 @@ namespace Ryujinx.Graphics.Vulkan
+                 LogClass.Gpu,
+                 $"Vulkan pipeline cache initialized: {FormatSize(mainSnapshotBytes)} main data, " +
+                 $"{loadedWorkerCaches}/{workerCount} worker snapshots recovered. " +
+-                $"Budget {FormatSize(MainCacheBudget)} main, {FormatSize(workerBudget)} per worker.");
++                $"Budget {FormatSize(MainCacheBudget)} main, {FormatSize(workerBudget)} per worker. " +
++                $"Loaded in {Stopwatch.GetElapsedTime(loadStart).TotalMilliseconds:F0} ms.");
++
++            GameSession.Saving += SaveNewPipelines;
++        }
++
++        /// <summary>
++        /// Removes the files that all games used to share.
++        /// </summary>
++        private static void DeleteSharedCaches(string directory)
++        {
++            if (!Directory.Exists(directory))
++            {
++                return;
++            }
++
++            foreach (string path in Directory.GetFiles(directory, "pipeline-*.vkpc*"))
++            {
++                Delete(path);
++            }
++        }
++
++        /// <summary>
++        /// Saves the main cache during a session, so that closing the app from the app switcher does not lose
++        /// it. Not for use while the game runs: creating a pipeline has to wait for it.
++        /// </summary>
++        private void SaveNewPipelines()
++        {
++            lock (_mainCacheLock)
++            {
++                if (!_disposed && _mainState.PipelineCount - _mainState.SavedPipelineCount >= MinimumNewPipelinesToSave)
++                {
++                    Maintain(_mainState, force: true, allowRecycle: false);
++                }
++            }
+         }
+ 
+         public PipelineCache GetWorkerCache(int workerIndex)
+@@ -620,14 +667,19 @@ namespace Ryujinx.Graphics.Vulkan
+                 return;
+             }
+ 
+-            _disposed = true;
++            GameSession.Saving -= SaveNewPipelines;
+ 
+-            foreach (CacheState state in _workerStates)
++            lock (_mainCacheLock)
+             {
+-                _api.DestroyPipelineCache(_device, state.Cache, null);
+-            }
++                _disposed = true;
+ 
+-            _api.DestroyPipelineCache(_device, _mainState.Cache, null);
++                foreach (CacheState state in _workerStates)
++                {
++                    _api.DestroyPipelineCache(_device, state.Cache, null);
++                }
++
++                _api.DestroyPipelineCache(_device, _mainState.Cache, null);
++            }
+         }
+     }
+ }
 diff --git a/src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs b/src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs
 index 84e75bec036028bb237d84fc77eb4b68ba2f2346..701fb8b000d529fdd27876e962b7e764afb10a20 100644
 --- a/src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs
@@ -569,6 +1270,50 @@ index 84e75bec036028bb237d84fc77eb4b68ba2f2346..701fb8b000d529fdd27876e962b7e764
              while (!Disposed)
              {
                  CounterQueueEvent evt = null;
+diff --git a/src/Ryujinx.Graphics.Vulkan/SyncManager.cs b/src/Ryujinx.Graphics.Vulkan/SyncManager.cs
+index 15759b0de0428ceef62382598460e0e85af86e4f..0d6f1f30f140e5d0f4a83da9d8540da539bf4ce4 100644
+--- a/src/Ryujinx.Graphics.Vulkan/SyncManager.cs
++++ b/src/Ryujinx.Graphics.Vulkan/SyncManager.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common;
+ using Ryujinx.Common.Logging;
+ using Silk.NET.Vulkan;
+ using System;
+@@ -151,7 +152,9 @@ namespace Ryujinx.Graphics.Vulkan
+                         return;
+                     }
+ 
++                    long start = SpeedReport.Start();
+                     bool signaled = result.Signalled || result.Waitable.WaitForFences(_gd.Api, _device, 1000000000);
++                    SpeedReport.Stop(SpeedReport.Wait.Graphics, start);
+ 
+                     if (!signaled)
+                     {
+diff --git a/src/Ryujinx.Graphics.Vulkan/Window.cs b/src/Ryujinx.Graphics.Vulkan/Window.cs
+index 2fbf693fd5566b79242ae72463364ca3ef2e545d..555ef2d61b8a8033a0814e859a989f77d1e4c432 100644
+--- a/src/Ryujinx.Graphics.Vulkan/Window.cs
++++ b/src/Ryujinx.Graphics.Vulkan/Window.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common;
+ using Ryujinx.Common.Configuration;
+ using Ryujinx.Graphics.GAL;
+ using Ryujinx.Graphics.Vulkan.Effects;
+@@ -323,6 +324,7 @@ namespace Ryujinx.Graphics.Vulkan
+ 
+             while (true)
+             {
++                long acquireStart = SpeedReport.Start();
+                 Result acquireResult = _gd.SwapchainApi.AcquireNextImage(
+                     _device,
+                     _swapchain,
+@@ -330,6 +332,7 @@ namespace Ryujinx.Graphics.Vulkan
+                     _imageAvailableSemaphores[semaphoreIndex],
+                     new Fence(),
+                     ref nextImage);
++                SpeedReport.Stop(SpeedReport.Wait.Presenting, acquireStart);
+ 
+                 if (acquireResult == Result.ErrorOutOfDateKhr ||
+                     acquireResult == Result.SuboptimalKhr ||
 diff --git a/src/Ryujinx.HLE.Generators/UserServiceGenerator.cs b/src/Ryujinx.HLE.Generators/UserServiceGenerator.cs
 deleted file mode 100644
 index 7c2f71da2f2b03b19a3c1bf96aa485408e1211eb..0000000000000000000000000000000000000000
@@ -3700,7 +4445,7 @@ index 7b7dfbd6756ce320a796bb549b4deb7b9d4c23fb..b410f4a02bb32c84f867c881fe5918d7
  using System.IO;
  using System.Runtime.InteropServices;
 diff --git a/src/Ryujinx.Library/Library.cs b/src/Ryujinx.Library/Library.cs
-index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5c73fa34b 100644
+index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24bca16b58 100644
 --- a/src/Ryujinx.Library/Library.cs
 +++ b/src/Ryujinx.Library/Library.cs
 @@ -21,9 +21,11 @@ using Ryujinx.Graphics.OpenGL;
@@ -3806,16 +4551,34 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
          [UnmanagedCallersOnly(EntryPoint = "stop_emulation")]
          public static void StopEmulation()
          {
-@@ -202,7 +216,7 @@ namespace Ryujinx.Library
+@@ -202,7 +216,25 @@ namespace Ryujinx.Library
          {
              if (_emulationContext != null && _emulationContext.System != null)
              {
 -                _emulationContext.System.TogglePauseEmulation(shouldPause);
 +                _emulationContext.TogglePauseEmulation(shouldPause);
++                SpeedReport.SkipNextFrame();
++            }
++        }
++
++        [UnmanagedCallersOnly(EntryPoint = "set_device_heat")]
++        public static void SetDeviceHeat(byte level) => SpeedReport.SetHeat(level);
++
++        // Slow enough to need a thread of its own.
++        [UnmanagedCallersOnly(EntryPoint = "save_session_data")]
++        public static void SaveSessionData()
++        {
++            try
++            {
++                GameSession.Save();
++            }
++            catch (Exception exception)
++            {
++                Logger.Warning?.Print(LogClass.Application, $"Could not save the session's data: {exception.Message}");
              }
          }
  
-@@ -334,7 +348,7 @@ namespace Ryujinx.Library
+@@ -334,7 +366,7 @@ namespace Ryujinx.Library
              saveDataId = default;
              error = null;
  
@@ -3824,7 +4587,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
  
              LibHac.Result result = horizonClient.Fs.FindSaveDataWithFilter(out SaveDataInfo saveDataInfo, SaveDataSpaceId.User, in filter);
  
-@@ -348,7 +362,7 @@ namespace Ryujinx.Library
+@@ -348,7 +380,7 @@ namespace Ryujinx.Library
                  control.UserAccountSaveDataSize = 0x4000;
                  control.UserAccountSaveDataJournalSize = 0x4000;
  
@@ -3833,7 +4596,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
  
                  result = horizonClient.Fs.EnsureApplicationSaveData(out _, new LibHac.Ncm.ApplicationId(titleId), in control, in user);
  
-@@ -396,7 +410,7 @@ namespace Ryujinx.Library
+@@ -396,7 +428,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -3842,7 +4605,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
              _accountManager.DeleteUser(userIdObj);
          }
  
-@@ -405,7 +419,7 @@ namespace Ryujinx.Library
+@@ -405,7 +437,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -3851,7 +4614,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
              _accountManager.OpenUser(userIdObj);
          }
  
-@@ -414,7 +428,7 @@ namespace Ryujinx.Library
+@@ -414,7 +446,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -3860,7 +4623,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
              _accountManager.OpenUser(userIdObj);
          }
  
-@@ -503,7 +517,7 @@ namespace Ryujinx.Library
+@@ -503,7 +535,7 @@ namespace Ryujinx.Library
  
              try
              {
@@ -3869,7 +4632,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
  
                  using IFileSystem pfs = PartitionFileSystemUtils.OpenApplicationFileSystem(containerPath, _virtualFileSystem);
                  _virtualFileSystem.ImportTickets(pfs);
-@@ -601,6 +615,9 @@ namespace Ryujinx.Library
+@@ -601,6 +633,9 @@ namespace Ryujinx.Library
          {
              try
              {
@@ -3879,7 +4642,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
                  var version = _contentManager.GetCurrentFirmwareVersion();
  
                  if (version != null)
-@@ -900,13 +917,9 @@ namespace Ryujinx.Library
+@@ -900,13 +935,9 @@ namespace Ryujinx.Library
          
          static void Load(Options option)
          {
@@ -3895,7 +4658,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
              _userChannelPersistence = new UserChannelPersistence();
  
              GraphicsConfig.EnableMacroJit = false;
-@@ -1023,48 +1036,48 @@ namespace Ryujinx.Library
+@@ -1023,48 +1054,48 @@ namespace Ryujinx.Library
              else
                  appleHV = options.UseHypervisor;
  
@@ -3976,7 +4739,17 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
          }
          
          private static void SetupProgressHandler()
-@@ -1150,13 +1163,13 @@ namespace Ryujinx.Library
+@@ -1111,7 +1142,9 @@ namespace Ryujinx.Library
+             DisplaySleep.Prevent();
+ 
+             _window.Initialize(_emulationContext, _inputConfiguration, _enableKeyboard, _enableMouse);
++            GameSession.Begin(GraphicsConfig.TitleId);
+             _window.Execute();
++            GameSession.End();
+ 
+             _emulationContext.Dispose();
+             _window.Dispose();
+@@ -1150,13 +1183,13 @@ namespace Ryujinx.Library
  
              _emulationContext = InitializeEmulationContext(window, renderer, options);
  
@@ -3992,7 +4765,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5
                  path = contentPath;
              }
  
-@@ -1242,7 +1255,7 @@ namespace Ryujinx.Library
+@@ -1242,7 +1275,7 @@ namespace Ryujinx.Library
          public static GameInfoNative GetGameInfoNative(int descriptor, nint extensionPtr)
          {
              if (_virtualFileSystem == null)
@@ -4090,10 +4863,12 @@ index e8b7ac41954eda2f28126d8dde611ed0969cf7c7..baeacfdbb02ef82c0b91cbcad32bf548
  using LibHac.Common;
  using LibHac.Ns;
 diff --git a/src/Ryujinx.Library/Window/WindowBase.cs b/src/Ryujinx.Library/Window/WindowBase.cs
-index a64b53ecd0a82684aa745feacf2cd4c892c729ec..2b71fde1a72b6d0da489da96ea425658db6819b1 100644
+index a64b53ecd0a82684aa745feacf2cd4c892c729ec..bdd7a2042c765f2fe3c6917790df2f5dcfe814f0 100644
 --- a/src/Ryujinx.Library/Window/WindowBase.cs
 +++ b/src/Ryujinx.Library/Window/WindowBase.cs
-@@ -2,12 +2,18 @@ using Ryujinx.Common.Configuration;
+@@ -1,13 +1,20 @@
++using Ryujinx.Common;
+ using Ryujinx.Common.Configuration;
  using Ryujinx.Common.Configuration.Hid;
  using Ryujinx.Common.Logging;
  using Ryujinx.Common.Callbacks;
@@ -4114,7 +4889,7 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..2b71fde1a72b6d0da489da96ea425658
  using Ryujinx.HLE.UI;
  using Ryujinx.Input;
  using Ryujinx.Input.HLE;
-@@ -143,8 +149,7 @@ namespace Ryujinx.Library
+@@ -143,8 +150,7 @@ namespace Ryujinx.Library
  
              Renderer = renderer;
  
@@ -4124,7 +4899,7 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..2b71fde1a72b6d0da489da96ea425658
          }
  
          [UnmanagedCallersOnly(EntryPoint = "set_view_size")]
-@@ -191,6 +196,8 @@ namespace Ryujinx.Library
+@@ -191,6 +197,8 @@ namespace Ryujinx.Library
  
          public void Render()
          {
@@ -4133,7 +4908,7 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..2b71fde1a72b6d0da489da96ea425658
              InitializeWindowRenderer();
  
              Device.Gpu.Renderer.Initialize(_glLogLevel);
-@@ -207,6 +214,8 @@ namespace Ryujinx.Library
+@@ -207,6 +215,8 @@ namespace Ryujinx.Library
  
              Device.Gpu.Renderer.RunLoop(() =>
              {
@@ -4142,7 +4917,7 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..2b71fde1a72b6d0da489da96ea425658
                  Device.Gpu.SetGpuThread();
                  Device.Gpu.InitializeShaderCache(_gpuCancellationTokenSource.Token);
  
-@@ -255,7 +264,7 @@ namespace Ryujinx.Library
+@@ -255,7 +265,7 @@ namespace Ryujinx.Library
                          /*
                              Device.EnableDeviceVsync,
                              dockedMode,
@@ -4151,7 +4926,7 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..2b71fde1a72b6d0da489da96ea425658
                              $"Game: {Device.Statistics.GetGameFrameRate():00.00} FPS ({Device.Statistics.GetGameFrameTime():00.00} ms)",
                              $"FIFO: {Device.Statistics.GetFifoPercent():0.00} %",
                              $"GPU: {_gpuDriverName}"));
-@@ -346,7 +355,7 @@ namespace Ryujinx.Library
+@@ -346,7 +356,7 @@ namespace Ryujinx.Library
                  TouchScreenManager.Update(false);
              }
  
@@ -4160,7 +4935,15 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..2b71fde1a72b6d0da489da96ea425658
  
              MouseDriver.UpdatePosition();
  
-@@ -492,14 +501,14 @@ namespace Ryujinx.Library
+@@ -411,6 +421,7 @@ namespace Ryujinx.Library
+             BinaryPrimitives.WriteDoubleLittleEndian(bytes[8..],  frameTime);
+             bytes[16] = (byte)(_ranFirstFrame ? 1 : 0);
+             BinaryPrimitives.WriteDoubleLittleEndian(bytes[17..], fifo);
++            SpeedReport.RecordGraphicsBusy(fifo);
+ 
+             unsafe {
+                 fixed (byte* ptr = bytes)
+@@ -492,14 +503,14 @@ namespace Ryujinx.Library
              return new NativeDynamicTextInputHandler();
          }
  

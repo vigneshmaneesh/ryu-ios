@@ -44,6 +44,15 @@ struct ModAndShortcutChecks {
         try ModSwitches.publish(documents: documents, titleId: "0100ABCDEF000000", disabled: [])
         let cleared = try JSONDecoder().decode(ModSwitches.EngineFile.self, from: Data(contentsOf: URL(fileURLWithPath: written)))
         precondition(cleared.mods.isEmpty, "Switching a mod back on must clear its entry.")
+        let gameFolder = documents + "/games/0100abcdef000000"
+        try FileManager.default.copyItem(atPath: "ios/MeloIntegration/speed-report-sample.json", toPath: gameFolder + "/speed-report.json")
+        guard let speed = SpeedReport.load(documents: documents, titleId: "0100ABCDEF000000") else { fatalError("The speed report was not read.") }
+        precondition(speed.speedText == "52 of 60 FPS")
+        precondition(speed.stuttersText == "14, mostly preparing effects")
+        precondition(speed.slowdownsText == "8% of the time, mostly the processor")
+        precondition(speed.heatText == "Hot for 4 min")
+        precondition(SpeedReport.load(documents: documents, titleId: "0100000000000000") == nil)
+        print("PASS speed report is read and described.")
         print("PASS Mod Manager switches: plain, nested, bare and single-file mods; both folder spellings; off and on again.")
     }
 }
