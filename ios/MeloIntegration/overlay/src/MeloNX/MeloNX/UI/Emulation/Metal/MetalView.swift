@@ -151,16 +151,8 @@ class MetalView: MTKView {
 
 
 struct MetalViewRepresentable: UIViewRepresentable {
-    var showView: Bool
-    
-    init(showView: Bool = true) {
-        self.showView = showView
-    }
-    
     func makeUIView(context: Context) -> UIView {
-        if showView {
-            return Self.createView()
-        } else { return MetalView() }
+        Self.createView()
     }
     
     func updateUIView(_ uiView: UIView, context: Context) {

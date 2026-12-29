@@ -2,14 +2,10 @@ import SwiftUI
 
 struct NoJITView: View {
     let game: GameInfo
-    let mirror: Bool
     @EnvironmentObject private var ryujinxController: RyujinxController
     @ObservedObject private var settings = NativeSettingsManager.shared
 
-    init(game: GameInfo, mirror: Bool = false) {
-        self.game = game
-        self.mirror = mirror
-    }
+    init(game: GameInfo) { self.game = game }
 
     private var provider: JITProvider { settings.jitProvider(JITProvider.stikdebug).value }
 
@@ -19,30 +15,26 @@ struct NoJITView: View {
     }
 
     var body: some View {
-        if mirror {
-            page.allowsHitTesting(false)
-        } else {
-            page.consoleJITInput(handle)
-                .task(id: game.id) { @MainActor in
-                    guard pending, !Task.isCancelled else { return }
-                    EnableJIT.enableJIT(provider)
-                    while !Task.isCancelled && pending {
-                        if jitEnabled() {
-                            sound(.launch)
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                ryujinxController.startGame(game)
-                            }
-                            return
+        page.consoleJITInput(handle)
+            .task(id: game.id) { @MainActor in
+                guard pending, !Task.isCancelled else { return }
+                EnableJIT.enableJIT(provider)
+                while !Task.isCancelled && pending {
+                    if jitEnabled() {
+                        sound(.launch)
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                            ryujinxController.startGame(game)
                         }
-                        do { try await Task.sleep(nanoseconds: 250_000_000) }
-                        catch { return }
+                        return
                     }
+                    do { try await Task.sleep(nanoseconds: 250_000_000) }
+                    catch { return }
                 }
-        }
+            }
     }
 
     private func handle(_ event: MenuNavigation) {
-        guard !mirror, pending, !ConsoleUIKit.isPresenting else { return }
+        guard pending, !ConsoleUIKit.isPresenting else { return }
         switch event {
         case .confirm where provider != .disabled:
             sound(.select)
@@ -73,7 +65,7 @@ struct NoJITView: View {
 }
 
 /// The pending game owns activation. This view only draws its status and
-/// forwards explicit actions, so AirPlay can mirror it without starting a task.
+/// forwards explicit actions.
 struct ConsoleJITView: View {
     let game: GameInfo
     let provider: JITProvider

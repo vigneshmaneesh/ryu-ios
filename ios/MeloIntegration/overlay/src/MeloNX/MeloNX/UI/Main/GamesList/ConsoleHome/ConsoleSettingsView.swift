@@ -111,20 +111,6 @@ private enum ConsoleSettingsSheet: Identifiable {
     }
 }
 
-/// CardType.displayName is a LocalizedStringKey; rows need plain strings.
-fileprivate extension CardType {
-    var consoleLabel: String {
-        switch self {
-        case .list: return "List"
-        case .card: return "Card"
-        case .compactCard: return "Compact Card"
-        case .compactCardNoBackground: return "Compact Card (No Background)"
-        case .compactCardSmall: return "Compact Card (Small)"
-        case .carousel: return "3D Cartridge"
-        }
-    }
-}
-
 // MARK: - Page
 
 struct ConsoleSettingsView: View {
@@ -1067,18 +1053,11 @@ struct ConsoleSettingsView: View {
                             detail: "Asks who is playing when the app opens, if there is more than one user."))
 
         rows.append(.header("interface.library.header", "Library"))
-        let airplayLayout: Binding<CardType> = native.airplayCard(CardType.carousel).projectedValue
-        let airplayOptions: [(value: CardType, label: String)] = CardType.airplayCases.map { (value: $0, label: $0.consoleLabel) }
-        rows.append(.choice("interface.airplayview", "AirPlay Library View", symbol: "airplayvideo",
-                            selection: airplayLayout, options: airplayOptions,
-                            detail: "When a controller is connected, the library will be shown on the AirPlay view instead of the main screen.",
-                            present: present))
-
         let sort: Binding<GameSort> = native.gameSort(GameSort.none).projectedValue
         let sortOptions: [(value: GameSort, label: String)] = GameSort.allCases.map { (value: $0, label: $0.displayName) }
         rows.append(.choice("interface.sort", "Library Sort", symbol: "arrow.up.arrow.down",
                             selection: sort, options: sortOptions,
-                            detail: "The order of All Games (View More) and the AirPlay library.",
+                            detail: "The order of All Games (View More).",
                             present: present,
                             didChange: { ryujinxController.sortGames() }))
 

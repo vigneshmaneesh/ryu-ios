@@ -230,16 +230,6 @@ def apply_console_home(swift):
     edit(menu + 'MenuFocusView.swift', '            onCancel?()\n',
          '            onCancel?()\n\n        case .options:\n            break\n')
     edit(games, '        case .up, .down, .cancel:', '        case .up, .down, .cancel, .options:')
-    airplay = swift + 'UI/Main/AirplayView.swift'
-    edit(airplay, '        case .up, .down, .cancel:', '        case .up, .down, .cancel, .options:')
-    # The newest navigation listener receives controller input. With the console home on, the
-    # external-display library is view-only so it cannot take input from the home screen.
-    edit(airplay, '        .menuNavigation { event in',
-         '        .menuNavigation(isActive: !nativeSettingsManager.consoleHome(true).value) { event in')
-    edit(airplay, 'GameRowsView(games: ryujinxController.games) { game in',
-         'GameRowsView(games: ryujinxController.games, isActive: !nativeSettingsManager.consoleHome(true).value) { game in')
-    edit(airplay, 'GameGridView(games: ryujinxController.games, cardType: cardType) { game in',
-         'GameGridView(games: ryujinxController.games, cardType: cardType, isActive: !nativeSettingsManager.consoleHome(true).value) { game in')
     edit(swift + 'UI/Main/Settings/SettingsView.swift',
          '                Picker("Library View", selection:',
          '''                NativeToggleRow("Console Home", icon: "square.grid.3x1.below.line.grid.1x2",
@@ -821,6 +811,7 @@ def prepare(offline=False):
     apply_runtime_overhead(swift)
     apply_live_render_settings(swift)
     apply_console_home(swift)
+    remove_airplay(swift)
     apply_ldn_unicast_discovery(swift)
     # The host menu is revealed only by a narrow top-edge strip above gameplay.
     # Replace the old hide switch, including existing saved values.
@@ -947,13 +938,13 @@ def prepare(offline=False):
                       upscale_presets='MetalFX and FSR quality presets set launch render scale and upscale to the display; Manual retains saved values',
                       controller_motion='per-controller device gyro with game-screen axes, orientation override, live tilt, recenter, sensitivity, dead zone and steering inversion',
                       switch_vsync_frame_limit='optional 60 FPS compositor pacing while retaining Switch swap intervals; overlay counts composed frames when enabled',
-                      runtime_overhead='4 ms unsignalled input poll; cached input routing; 4 Hz HUD statistics observed only by the overlay; reused AVAudioPCMBuffers; released overlay/AirPlay/callback observers',
+                      runtime_overhead='4 ms unsignalled input poll; cached input routing; 4 Hz HUD statistics observed only by the overlay; reused AVAudioPCMBuffers; released overlay/callback observers',
                       live_render_settings='in-game render scale and upscaler applied between guest frames; optional save to the game or global settings',
                       console_home='console home, inline global and per-game Settings, Profiles, Game Info, View More, loading screen and HUD; Settings > Interface > Console Home restores the original tabs',
                       controller_focus='one console input reader with live mapped controller state, modal suspension, release gating and a first responder subview',
                       console_settings_layout='compact phone settings rows, category rail, adaptive values and description strip',
                       menu_buttons='A confirms and B goes back in console and classic menus, independently of gameplay remaps',
-                      console_jit='console JIT launch page with provider-aware hints, manual retry, back and a passive AirPlay mirror',
+                      console_jit='console JIT launch page with provider-aware hints, manual retry and back',
                       console_audio='20 original PCM menu effects rendered at packaging, independent menu volume',
                       console_appearance='window and SwiftUI appearance follow Automatic, Light or Dark, including pause menu',
                       console_home_layout='dock of Add Game, Controllers page, LocalDevVPN via a Shortcuts shortcut (solid while its tunnel is up), JIT (solid while active), System, Settings and Reload, controller-selectable profile picture, balanced top and bottom margins, Appearance in place of Theme, About shows Ryu version and engine sources',
@@ -2406,6 +2397,74 @@ def apply_guest_ram_fix(swift):
     edit(swift + 'Core/RyujinxController.swift', 'self.isRunning = .crashed(result: "Code: \\(response)")',
          'let detail = Ryujinx.lastStartupError\n                    self.isRunning = .crashed(result: detail.isEmpty ? "Code: \\(response)" : detail)')
 
+def remove_airplay(swift):
+    '''The owner does not use the second-screen (AirPlay or cable) window, its library page and its
+    copy of the game. Without them iOS mirrors the whole device, as for any other app.'''
+    for name in ('Common/AirPlay/Air.swift', 'UI/Main/AirplayView.swift'):
+        (DEST / swift / name).unlink()
+    content = swift + 'UI/Main/ContentView.swift'
+    edit(content, '''            Air.play(AnyView(AirplayView().environmentObject(ryujinxController)))
+            
+            try? await''', '''            try? await''')
+    edit(content, '''                .onAppear() {
+                    Air.play(AnyView(NoJITView(game: game).environmentObject(ryujinxController)))
+                }
+                .onDisappear() {
+                    if case .started(game: _, state: let state) = ryujinxController.isRunning {
+                        switch state {
+                        case .entitlement, .extendedEntitlement:
+                            Air.play(AnyView(EmptyView()))
+                        case .usersList:
+                            Air.play(AnyView(EmptyView()))
+                        default: break
+                        }
+                    } else {
+                        Air.play(AnyView(AirplayView().environmentObject(ryujinxController)))
+                    }
+                }
+''', '')
+    edit(swift + 'Core/Ryujinx.swift', ' ?? Air.shared.airScreen?.maximumFramesPerSecond', '')
+    edit(swift + 'Common/Models/CardType.swift', '''    static var airplayCases: [CardType] {
+        allCases
+    }
+    
+''', '')
+    app = swift + 'UI/MeloNXApp.swift'
+    edit(app, '    private var displayRegistration: AnyObject?\n\n', '')
+    edit(app, '''
+        if #available(iOS 27.0, *) {
+            let configuration = UISceneConfiguration()
+            configuration.delegateClass = ExternalDisplaySceneDelegate.self
+            displayRegistration = registerSceneAccessory(
+                .externalNonInteractive(sceneConfiguration: configuration)
+            )
+        }
+''', '')
+    edit(swift + 'UI/Main/Settings/SettingsView.swift', '''                Picker("AirPlay Library View", selection: nativeSettingsManager.airplayCard(CardType.carousel).projectedValue) {
+                    ForEach(CardType.airplayCases, id: \\.self) { type in
+                        Text(type.displayName).tag(type)
+                    }
+                }.contextMenu {
+                    Button("Help") {
+                        AppAlerts.showSyncAlert(title: "About \\"AirPlay Library View\\"", message: "When a controller is connected, the library will be shown on the AirPlay view instead of the main screen.", hasCancel: false)
+                    }
+                }
+                
+                
+''', '')
+    edit(swift + 'Assets/Localizable.xcstrings', '    "AirPlay Library View" : {\n\n    },\n', '')
+    info = DEST / (swift + 'Info.plist')
+    with info.open('rb') as stream: data = plistlib.load(stream)
+    scenes = data['UIApplicationSceneManifest']['UISceneConfigurations']
+    del scenes['UIWindowSceneSessionRoleExternalDisplay'], scenes['UIWindowSceneSessionRoleExternalDisplayNonInteractive']
+    assert list(scenes) == ['UIWindowSceneSessionRoleApplication']
+    with info.open('wb') as stream: plistlib.dump(data, stream)
+    # Swift is only compiled on CI, so stop here if a MeloNX update adds another use.
+    for path in (DEST / swift).rglob('*'):
+        if path.suffix in ('.swift', '.plist', '.xcstrings') and re.search(
+                rb'airplay|\bAir\.|ExternalDisplay|registerSceneAccessory', path.read_bytes(), re.I):
+            raise RuntimeError('AirPlay is still used in ' + str(path))
+
 def apply_jit_flow_fix(swift):
     # The original framework uses BRK 0xf00d/x16=1. Select its matching
     # StikDebug script explicitly, with the current process and bundle ID.
@@ -2456,9 +2515,6 @@ func jitEnabled() -> Bool {
     end = source.index('            ryujinxController.loadGames()', start)
     source = source[:start] + '            _ = jitEnabled()\n\n' + source[end:]
     path.write_text(source, encoding='utf-8', newline='\n')
-    edit(swift + 'UI/Main/ContentView.swift',
-         'Air.play(AnyView(NoJITView(game: game).environmentObject(ryujinxController)))',
-         'Air.play(AnyView(NoJITView(game: game, mirror: true).environmentObject(ryujinxController)))')
     path = DEST / (swift + 'UI/Main/NoJITView.swift')
     source = path.read_text(encoding='utf-8-sig')
     # Retain the stock presentation for people who turned off Console Home.

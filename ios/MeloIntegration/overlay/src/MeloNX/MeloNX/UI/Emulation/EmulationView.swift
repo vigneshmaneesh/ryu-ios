@@ -18,7 +18,6 @@ struct EmulationView: View {
     @StateObject var statisticsHandler: StatisticsHandler = .init()
     @StateObject private var nativeSettingsManager: NativeSettingsManager = .shared
 
-    @State var isConnected = false
     @State private var isMenuVisible = false
     @State private var hideMenuTask: Task<Void, Never>?
     /// Only a touch opens this menu. Pad navigation ends before the game resumes.
@@ -26,43 +25,29 @@ struct EmulationView: View {
     @State private var consoleRotationLock = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @ViewBuilder
-    func emulationView(_ airplay: Bool = false) -> some View {
-        if airplay {
-            MetalViewRepresentable(showView: true)
-                .ignoresSafeArea()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            MetalViewContainer(showView: !isConnected, airplay: airplay,
-                               ryujinxController: ryujinxController,
-                               statisticsHandler: statisticsHandler,
-                               nativeSettingsManager: nativeSettingsManager)
-                .overlay {
-                    if controllerManager.hasVirtualController() {
-                        ControllerView(controller: VirtualControllerManager.shared,
-                                       isEditing: false, gameId: game.titleId,
-                                       gameName: game.titleName)
-                            .opacity(nativeSettingsManager.setting(forKey: "On-ScreenControllerOpacity", default: 1.0).value)
-                            .ignoresSafeArea(.all, edges: .vertical)
-                    }
+    private var emulationView: some View {
+        MetalViewContainer(ryujinxController: ryujinxController,
+                           statisticsHandler: statisticsHandler,
+                           nativeSettingsManager: nativeSettingsManager)
+            .overlay {
+                if controllerManager.hasVirtualController() {
+                    ControllerView(controller: VirtualControllerManager.shared,
+                                   isEditing: false, gameId: game.titleId,
+                                   gameName: game.titleName)
+                        .opacity(nativeSettingsManager.setting(forKey: "On-ScreenControllerOpacity", default: 1.0).value)
+                        .ignoresSafeArea(.all, edges: .vertical)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     var body: some View {
         GeometryReader { geometry in
-            emulationView()
+            emulationView
                 .onAppear {
                     statisticsHandler.registerPush()
-                    isConnected = Air.shared.connected
-                    // This view is the only AirPlay subscriber. Replace rather
-                    // than append, so earlier sessions' callbacks are released.
-                    Air.shared.connectionCallbacks = [{ self.isConnected = $0 }]
-                    Air.play(AnyView(emulationView(true)))
                 }
                 .onDisappear {
-                    Air.shared.connectionCallbacks.removeAll()
                     hideMenuTask?.cancel()
                     hideMenuTask = nil
                     isMenuVisible = false
@@ -104,8 +89,7 @@ struct EmulationView: View {
                                             isButtonVisible: isMenuVisible, onTap: revealMenu)
                     }
                 }
-                // Above the game, the touch controls and the menu button. Only in this view, never in
-                // emulationView(true), so the AirPlay copy shows the game alone.
+                // Above the game, the touch controls and the menu button.
                 .overlay {
                     consoleMenuLayer
                 }

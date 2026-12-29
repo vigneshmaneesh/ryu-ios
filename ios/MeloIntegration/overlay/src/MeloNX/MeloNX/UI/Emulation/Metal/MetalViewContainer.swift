@@ -8,9 +8,6 @@
 import SwiftUI
 
 struct MetalViewContainer: View {
-    
-    var showView: Bool = true
-    var airplay: Bool = false
     @State var isPortrait: Bool = false
 
     @ObservedObject var ryujinxController: RyujinxController
@@ -40,7 +37,7 @@ struct MetalViewContainer: View {
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    MetalViewRepresentable(showView: showView)
+                    MetalViewRepresentable()
                         .frame(width: size.width, height: size.height)
                         .anchorPreference(key: GameViewportPreferenceKey.self, value: .bounds) { $0 }
                         .allowsHitTesting(true)
@@ -49,7 +46,7 @@ struct MetalViewContainer: View {
                         Rectangle()
                             .fill(Color.clear)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .if(nativeSettingsManager.overlayBelowScreen(true).bool && !airplay) { view in
+                            .if(nativeSettingsManager.overlayBelowScreen(true).bool) { view in
                                 view
                                     .overlay(alignment: overlayAlignment) {
                                         PerformanceOverlayView(statistics: statisticsHandler.performance)
@@ -79,7 +76,7 @@ struct MetalViewContainer: View {
             }
         }
         .overlay(alignment: overlayAlignment) {
-            if nativeSettingsManager.performacehud(false).bool && !showingPerformanceOverlay && !airplay {
+            if nativeSettingsManager.performacehud(false).bool && !showingPerformanceOverlay {
                 PerformanceOverlayView(statistics: statisticsHandler.performance)
                     .padding(10)
             }
