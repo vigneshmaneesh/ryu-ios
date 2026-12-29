@@ -17,13 +17,17 @@ sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 export SDKROOT="$sdk"
 python3 ios/MeloIntegration/Fsr/compile.py
 
+# lse: every Apple chip since the A11 has it, and .NET stops at launch where it is missing. Not
+# apple-m1, which would also relax the memory ordering of Volatile reads.
 dotnet publish "$source_root/src/Ryujinx.Library/Ryujinx.Library.csproj" \
   -c Release -r ios-arm64 -p:NativeLib=Shared -p:NuGetAudit=false \
   -p:RestoreConfigFile="$root/ios/MeloIntegration/nuget.config" \
   -p:SupportedOSPlatformVersion=27.0 -p:GeneratePackageOnBuild=false \
-  -p:IlcOptimizationPreference=Speed -m:1 -nodeReuse:false \
+  -p:IlcOptimizationPreference=Speed -p:IlcInstructionSet=lse -m:1 -nodeReuse:false \
   -p:BuildInParallel=false -p:UseSharedCompilation=false \
   2>&1 | tee ios/build/melonx-engine.log
+python3 ios/MeloIntegration/check_atomics.py \
+  "$source_root/src/Ryujinx.Library/bin/Release/net10.0/ios-arm64/native/Ryujinx.Library.dylib"
 
 xcodebuild -project "$source_root/src/MeloNX/MeloNX.xcodeproj" \
   -scheme MeloNX -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \

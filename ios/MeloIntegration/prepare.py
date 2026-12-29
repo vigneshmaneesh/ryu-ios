@@ -812,6 +812,8 @@ def prepare(offline=False):
     apply_live_render_settings(swift)
     apply_console_home(swift)
     remove_airplay(swift)
+    apply_mod_switches(swift)
+    apply_launch_game_match(swift)
     apply_ldn_unicast_discovery(swift)
     # The host menu is revealed only by a narrow top-edge strip above gameplay.
     # Replace the old hide switch, including existing saved values.
@@ -836,6 +838,7 @@ def prepare(offline=False):
     assert needle in source
     source = source.replace(needle, '\n        }\n        gameThread.name = "Ryu emulation"\n        gameThread.stackSize = 8 * 1024 * 1024\n        gameThread.start()\n    }\n    \n    \n    func redirectStdIOToFile()', 1)
     path.write_text(source, encoding='utf-8', newline='\n')
+    apply_game_thread_priority(swift)
     edit(swift + 'UI/Main/ContentView.swift',
          'MeloNX **REQUIRES** the Increased Memory Limit entitlement, Please follow the instructions on how to Install MeloNX and Enable the Entitlement.',
          'iOS has not granted this installation the Increased Memory Limit permission. Reinstall with AltStore Classic 2.2 or later, which supports requesting this permission.')
@@ -943,6 +946,10 @@ def prepare(offline=False):
                       console_home='console home, inline global and per-game Settings, Profiles, Game Info, View More, loading screen and HUD; Settings > Interface > Console Home restores the original tabs',
                       controller_focus='one console input reader with live mapped controller state, modal suspension, release gating and a first responder subview',
                       console_settings_layout='compact phone settings rows, category rail, adaptive values and description strip',
+                      game_thread_priority='engine threads a running game waits for carry an iOS quality-of-service class; switch in Settings > System',
+                      engine_instruction_set='NativeAOT compiled with ARMv8.1 atomics (lse)',
+                      mod_switches='Mod Manager on/off choices are written to the engine mods.json at every launch',
+                      launch_game_shortcut='matches the game name instead of comparing it with title IDs',
                       menu_buttons='A confirms and B goes back in console and classic menus, independently of gameplay remaps',
                       console_jit='console JIT launch page with provider-aware hints, manual retry and back',
                       console_audio='20 original PCM menu effects rendered at packaging, independent menu volume',
@@ -2396,6 +2403,81 @@ def apply_guest_ram_fix(swift):
         target.write('\n@_silgen_name("copy_last_startup_error")\nfileprivate func copy_last_startup_error(_ buffer: UnsafeMutablePointer<CChar>?, _ capacity: Int32) -> Int32\n')
     edit(swift + 'Core/RyujinxController.swift', 'self.isRunning = .crashed(result: "Code: \\(response)")',
          'let detail = Ryujinx.lastStartupError\n                    self.isRunning = .crashed(result: detail.isEmpty ? "Code: \\(response)" : detail)')
+
+def apply_game_thread_priority(swift):
+    '''The switch and the engine side are in overlay GameThreadPriority.swift and HostThreadPriority.cs.'''
+    edit(swift + 'Core/RyujinxController.swift',
+         '        gameThread.stackSize = 8 * 1024 * 1024\n',
+         '        gameThread.stackSize = 8 * 1024 * 1024\n        GameThreadPriority.apply(to: gameThread)\n')
+    edit(swift + 'UI/Main/Settings/SettingsView.swift',
+         '                .pickerStyle(.menu)\n            } header: {\n                Text("CPU Configuration")',
+         '                .pickerStyle(.menu)\n                GameThreadPriorityToggle()\n            } header: {\n                Text("CPU Configuration")')
+
+def apply_mod_switches(swift):
+    '''Upstream saves the Mod Manager switches to a file the engine never reads. See overlay ModSwitches.swift.'''
+    edit(swift + 'Core/RyujinxController.swift',
+         '        settings.inputPath = game.fileURL.path\n',
+         '''        ModMetadata.publishSwitches(for: game.titleId)
+        settings.inputPath = game.fileURL.path
+''')
+    edit(swift + 'UI/Main/GamesList/AddonManager/ModsManagerSheet.swift',
+         '''    init(mods: [Mod] = []) {
+        self.mods = mods
+    }
+}
+''', '''    init(mods: [Mod] = []) {
+        self.mods = mods
+    }
+
+    /// Hands the saved switches to the engine. Without any (the Mod Manager was never opened for this
+    /// game), the engine's own file stays as it is.
+    static func publishSwitches(for titleId: String) {
+        let saved = URL.modsFolderURL.appendingPathComponent("metadata").appendingPathComponent("\\(titleId).json")
+        guard let data = try? Data(contentsOf: saved),
+              let metadata = try? JSONDecoder().decode(ModMetadata.self, from: data) else { return }
+        do {
+            try ModSwitches.publish(documents: URL.documentsDirectory.path, titleId: titleId,
+                                    disabled: metadata.mods.filter { !$0.enabled }.map(\\.name))
+        } catch {
+            print("Failed to pass the mod switches to the engine: \\(error)")
+        }
+    }
+}
+''')
+
+def apply_launch_game_match(swift):
+    '''Upstream compared the game's name with title IDs, which always "found" an arbitrary game.'''
+    intent = swift + 'Common/Intents/LaunchGameIntent.swift'
+    edit(intent, '''        let name = findClosestGameName(input: gameName, games: ryujinx.compactMap(\\.titleName))
+        
+        var urlString = "melonx://game?name=\\(name ?? gameName)"
+        
+        if let gameTitleId = findClosestGameName(input: gameName, games: ryujinx.compactMap(\\.titleId)) {
+            urlString = "melonx://game?id=\\(gameTitleId)"
+        }
+        
+        if let url = URL(string: urlString) {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+''', '''        guard let index = GameNameMatch.index(of: gameName, in: ryujinx.map(\\.titleName)) else { return .result() }
+        let game = ryujinx[index]
+        
+        // Homebrew has no ID of its own, so several entries can share one.
+        let hasOwnId = ryujinx.filter { $0.titleId == game.titleId }.count == 1
+        var link = URLComponents()
+        link.scheme = "melonx"
+        link.host = "game"
+        link.queryItems = [hasOwnId ? URLQueryItem(name: "id", value: game.titleId)
+                                    : URLQueryItem(name: "name", value: game.titleName)]
+        
+        if let url = link.url {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+''')
+    text = (DEST / intent).read_text(encoding='utf-8')
+    start = text.index('    \n    func levenshteinDistance(')
+    end = text.index('}\n\n@available(iOS 16.0, *)\nstruct GameOptionsProvider')
+    (DEST / intent).write_text(text[:start] + text[end:], encoding='utf-8', newline='\n')
 
 def remove_airplay(swift):
     '''The owner does not use the second-screen (AirPlay or cable) window, its library page and its

@@ -36,6 +36,12 @@ immutable pins in `prepare.py`; the original supplied checkout remains untouched
 
 Every layer fails loudly when the code under it has changed.
 
+The engine is compiled for ARMv8.1 atomics (`IlcInstructionSet=lse` in `build.sh`);
+`check_atomics.py` fails the build if that setting stops working. Engine threads that
+a running game waits for call `HostThreadPriority`, because .NET ignores thread
+priorities on iOS. When a Ryubing update adds a thread that holds a kernel or audio
+lock, or that games wait for, mark it as well: an unmarked one ranks below its waiters.
+
 Builds do not download from the upstream hosts. Each Ryubing version has a branch
 in this repository, `upstream-pins-<version>`, that holds the source trees
 (parents: MeloNX, Ryubing, and their automatic merge). Trees are checked by hash.

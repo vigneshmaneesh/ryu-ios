@@ -1,0 +1,49 @@
+import Foundation
+
+@main
+struct ModAndShortcutChecks {
+    static func main() throws {
+        // The Launch Game shortcut.
+        let names = ["Puzzle World", "Racing & Friends", "", "Star Farm"]
+        precondition(GameNameMatch.index(of: "Racing & Friends", in: names) == 1)
+        precondition(GameNameMatch.index(of: "star farm", in: names) == 3)
+        precondition(GameNameMatch.index(of: "Puzle Wrld", in: names) == 0)
+        precondition(GameNameMatch.index(of: "", in: names) == 2, "An untitled game must not crash the match.")
+        precondition(GameNameMatch.index(of: "Star Farm", in: []) == nil)
+        precondition(GameNameMatch.distance(Array("kitten"), Array("sitting")) == 3)
+        print("PASS Launch Game picks the named game: exact, other letter case, misspelt, untitled and empty library.")
+
+        // The Mod Manager switches.
+        let files = FileManager.default
+        let documents = NSTemporaryDirectory() + "mod-checks-" + UUID().uuidString
+        defer { try? files.removeItem(atPath: documents) }
+        let folder = documents + "/mods/contents/0100ABCDEF000000"
+        for path in ["/Plain/romfs/deep/data", "/Nested/v2/exefs", "/Kept/romfs", "/romfs"] {
+            try files.createDirectory(atPath: folder + path, withIntermediateDirectories: true)
+        }
+        func paths(_ disabled: String...) -> Set<String> {
+            let mods = ModSwitches.engineFile(modsFolder: folder, disabled: disabled).mods
+            precondition(mods.allSatisfy { !$0.enabled })
+            // The temporary folder has two names as well; keep the one used here.
+            return Set(mods.map(\.path).filter { $0.hasPrefix(folder) }.map { String($0.dropFirst(folder.count)) })
+        }
+        precondition(paths() == [])
+        precondition(paths("Plain") == ["/Plain"], "Game files inside a mod must not be listed.")
+        precondition(paths("Nested") == ["/Nested", "/Nested/v2"])
+        precondition(paths("romfs") == ["/romfs/"], "A bare folder must not switch off its neighbours.")
+        precondition(paths("romfs.bin") == ["/romfs.bin"])
+        let moved = ModSwitches.engineFile(modsFolder: "/var/mobile/X/mods", disabled: ["romfs.bin"]).mods.map(\.path)
+        precondition(moved == ["/var/mobile/X/mods/romfs.bin", "/private/var/mobile/X/mods/romfs.bin"])
+
+        try ModSwitches.publish(documents: documents, titleId: "0100ABCDEF000000", disabled: ["Plain"])
+        let written = documents + "/games/0100abcdef000000/mods.json"
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: written))) as? [String: Any]
+        let first = (json?["mods"] as? [[String: Any]])?.first
+        // The engine reads exactly these lower-case names; MemoryChecks/ModSwitchChecks.cs covers its side.
+        precondition(first?["name"] as? String == "Plain" && first?["enabled"] as? Bool == false && first?["path"] is String)
+        try ModSwitches.publish(documents: documents, titleId: "0100ABCDEF000000", disabled: [])
+        let cleared = try JSONDecoder().decode(ModSwitches.EngineFile.self, from: Data(contentsOf: URL(fileURLWithPath: written)))
+        precondition(cleared.mods.isEmpty, "Switching a mod back on must clear its entry.")
+        print("PASS Mod Manager switches: plain, nested, bare and single-file mods; both folder spellings; off and on again.")
+    }
+}

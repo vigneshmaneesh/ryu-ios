@@ -1,3 +1,161 @@
+diff --git a/src/Ryujinx.Audio/AudioManager.cs b/src/Ryujinx.Audio/AudioManager.cs
+index 8c2c0ef6b13201677626d83939f47c7e7a938030..1d1ea37a6b8da1b3b9ec99303cf60875f7b87b6b 100644
+--- a/src/Ryujinx.Audio/AudioManager.cs
++++ b/src/Ryujinx.Audio/AudioManager.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common.SystemInterop;
+ using System;
+ using System.Threading;
+ 
+@@ -83,6 +84,8 @@ namespace Ryujinx.Audio
+         /// </summary>
+         private void Update()
+         {
++            HostThreadPriority.MarkCurrentThreadAsTimeCritical();
++
+             while (_isRunning)
+             {
+                 int index = WaitHandle.WaitAny(_updateRequiredEvents);
+diff --git a/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs b/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
+index 3e11df0566773e6d8ac5ea5b85a7d886ebe23df4..203a452c306850bdb25828617c0a6ac64d588541 100644
+--- a/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
++++ b/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
+@@ -3,6 +3,7 @@ using Ryujinx.Audio.Renderer.Dsp.Command;
+ using Ryujinx.Audio.Renderer.Utils;
+ using Ryujinx.Common;
+ using Ryujinx.Common.Logging;
++using Ryujinx.Common.SystemInterop;
+ using System;
+ using System.Threading;
+ 
+@@ -177,6 +178,8 @@ namespace Ryujinx.Audio.Renderer.Dsp
+ 
+         private void Work()
+         {
++            HostThreadPriority.MarkCurrentThreadAsTimeCritical();
++
+             if (_mailbox.ReceiveMessage() != MailboxMessage.Start)
+             {
+                 throw new InvalidOperationException("Audio Processor Start message was invalid!");
+diff --git a/src/Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs b/src/Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs
+index 75bc2f3ae0bf4448d5cc7236f3279ce9565b92c8..bb61142906d755977efc0c8d40f492727c65b103 100644
+--- a/src/Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs
++++ b/src/Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs
+@@ -2,6 +2,7 @@ using Ryujinx.Audio.Integration;
+ using Ryujinx.Audio.Renderer.Dsp;
+ using Ryujinx.Audio.Renderer.Parameter;
+ using Ryujinx.Common.Logging;
++using Ryujinx.Common.SystemInterop;
+ using Ryujinx.Cpu;
+ using Ryujinx.Memory;
+ using System;
+@@ -225,6 +226,8 @@ namespace Ryujinx.Audio.Renderer.Server
+         /// </summary>
+         private void SendCommands()
+         {
++            HostThreadPriority.MarkCurrentThreadAsTimeCritical();
++
+             Logger.Info?.Print(LogClass.AudioRenderer, "Starting audio renderer");
+             Processor.Wait();
+ 
+diff --git a/src/Ryujinx.Common/AsyncWorkQueue.cs b/src/Ryujinx.Common/AsyncWorkQueue.cs
+index e3f91c8916af29c1580f4a847549d40a51cf45be..14e772e2115f992fd85ce7af84fe9881294a40e5 100644
+--- a/src/Ryujinx.Common/AsyncWorkQueue.cs
++++ b/src/Ryujinx.Common/AsyncWorkQueue.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common.SystemInterop;
+ using System;
+ using System.Collections.Concurrent;
+ using System.Threading;
+@@ -32,6 +33,9 @@ namespace Ryujinx.Common
+ 
+         private void DoWork()
+         {
++            // Games wait for video decoding, which runs on these queues.
++            HostThreadPriority.MarkCurrentThreadAsGame();
++
+             try
+             {
+                 foreach (T item in _queue.GetConsumingEnumerable(_cts.Token))
+diff --git a/src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs b/src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs
+index 3569dd968b85d1bdd8ebd8bf66babbb096d1c009..954dd2f88050f8b830438231d6bb0fe7380eac8c 100644
+--- a/src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs
++++ b/src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common.SystemInterop;
+ using System;
+ using System.Collections.Generic;
+ using System.Runtime.Versioning;
+@@ -66,6 +67,8 @@ namespace Ryujinx.Common.PreciseSleep
+             /// </summary>
+             private void Loop()
+             {
++                HostThreadPriority.MarkCurrentThreadAsTimeCritical();
++
+                 _newWaitEvent.WaitOne();
+ 
+                 while (_running)
+diff --git a/src/Ryujinx.Common/SystemInterop/HostThreadPriority.cs b/src/Ryujinx.Common/SystemInterop/HostThreadPriority.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0eff9a2ceef9c353d9b23c2f12fe7fd768e67dfe
+--- /dev/null
++++ b/src/Ryujinx.Common/SystemInterop/HostThreadPriority.cs
+@@ -0,0 +1,55 @@
++using Ryujinx.Common.Logging;
++using System;
++using System.Runtime.InteropServices;
++using System.Threading;
++
++namespace Ryujinx.Common.SystemInterop
++{
++    /// <summary>
++    /// Tells iOS which engine threads a running game waits for. .NET ignores <see cref="Thread.Priority"/>
++    /// there, so without this every engine thread looks equally important to the system.
++    /// </summary>
++    public static partial class HostThreadPriority
++    {
++        // sys/qos.h. The app's own interface runs at UserInteractive, so game threads stay just below it.
++        private const uint UserInteractive = 0x21;
++        private const uint UserInitiated = 0x19;
++
++        private static bool _enabled;
++        private static int _resultLogged;
++
++        /// <summary>
++        /// Chosen once, before the first game starts: some of these threads live as long as the app.
++        /// </summary>
++        public static void Configure(bool enabled) => Volatile.Write(ref _enabled, enabled);
++
++        /// <summary>
++        /// For threads that do the game's work: guest code, system services, the GPU and rendering.
++        /// They all share one level, because they wait for each other's locks.
++        /// </summary>
++        public static void MarkCurrentThreadAsGame() => Apply(UserInitiated);
++
++        /// <summary>
++        /// For threads with short work that must happen on time: timers, frame pacing and audio.
++        /// </summary>
++        public static void MarkCurrentThreadAsTimeCritical() => Apply(UserInteractive);
++
++        private static void Apply(uint qosClass)
++        {
++            if (!Volatile.Read(ref _enabled) || !(OperatingSystem.IsIOS() || OperatingSystem.IsMacOS()))
++            {
++                return;
++            }
++
++            int error = pthread_set_qos_class_self_np(qosClass, 0);
++
++            if (Interlocked.Exchange(ref _resultLogged, 1) == 0)
++            {
++                Logger.Notice.Print(LogClass.Application, $"Game thread priority: {(error == 0 ? "accepted" : $"refused, error {error}")} by the system for {Thread.CurrentThread.Name}.");
++            }
++        }
++
++        [LibraryImport("libSystem.dylib")]
++        private static partial int pthread_set_qos_class_self_np(uint qosClass, int relativePriority);
++    }
++}
 diff --git a/src/Ryujinx.Cpu/LightningJit/Translator.cs b/src/Ryujinx.Cpu/LightningJit/Translator.cs
 index f32d47d6e1f4813afd7af0e75c97033588f63d26..6b5f37ca6647d55a55f077196d5488cd6d2dcff4 100644
 --- a/src/Ryujinx.Cpu/LightningJit/Translator.cs
@@ -371,6 +529,46 @@ index 3c5d5a6b15736d47db986caeee020be1b77f52f4..4238363a9369b4b8239f0ecb81b85339
  
          private const float MemoryScaleFactor = 0.50f;
          private const int UnifiedMemoryDivisor = 16;
+diff --git a/src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs b/src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs
+index 2eaf1db51fc18e5b4483ed9dd13373ce8bcffefb..37beec82f964ac5d58cfd477728dba031b7344dc 100644
+--- a/src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs
++++ b/src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common.SystemInterop;
+ using System;
+ using System.Collections.Generic;
+ using System.Threading;
+@@ -201,6 +202,12 @@ namespace Ryujinx.Graphics.Vulkan
+ 
+             private void WorkerLoop(int workerIndex, bool demandOnly)
+             {
++                if (demandOnly)
++                {
++                    // Rendering waits for what this worker compiles.
++                    HostThreadPriority.MarkCurrentThreadAsGame();
++                }
++
+                 while (true)
+                 {
+                     WorkItem item;
+diff --git a/src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs b/src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs
+index 84e75bec036028bb237d84fc77eb4b68ba2f2346..701fb8b000d529fdd27876e962b7e764afb10a20 100644
+--- a/src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs
++++ b/src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Common.SystemInterop;
+ using Ryujinx.Graphics.GAL;
+ using Silk.NET.Vulkan;
+ using System;
+@@ -84,6 +85,8 @@ namespace Ryujinx.Graphics.Vulkan.Queries
+ 
+         private void EventConsumer()
+         {
++            HostThreadPriority.MarkCurrentThreadAsGame();
++
+             while (!Disposed)
+             {
+                 CounterQueueEvent evt = null;
 diff --git a/src/Ryujinx.HLE.Generators/UserServiceGenerator.cs b/src/Ryujinx.HLE.Generators/UserServiceGenerator.cs
 deleted file mode 100644
 index 7c2f71da2f2b03b19a3c1bf96aa485408e1211eb..0000000000000000000000000000000000000000
@@ -512,6 +710,65 @@ index d759f7645de4ad72fb71b800224feef28addb1ef..7eaa3ef5ca19d5f56d9b8afb0cee9a6e
                      }
  
                      return Result.Success;
+diff --git a/src/Ryujinx.HLE/HOS/ModLoader.cs b/src/Ryujinx.HLE/HOS/ModLoader.cs
+index ced777a6377d36372684f27709b193f9ad9bf55f..191c4c463fd09a2364710e891547063cd20b62ae 100644
+--- a/src/Ryujinx.HLE/HOS/ModLoader.cs
++++ b/src/Ryujinx.HLE/HOS/ModLoader.cs
+@@ -164,6 +164,11 @@ namespace Ryujinx.HLE.HOS
+         private static DirectoryInfo FindApplicationDir(DirectoryInfo contentsDir, string applicationId)
+             => contentsDir.EnumerateDirectories(applicationId, _dirEnumOptions).FirstOrDefault();
+ 
++        // An entry names the folder that holds "romfs", "exefs" or "cheats". The iOS app names such a folder
++        // itself, with a trailing slash, when it was added as a mod of its own.
++        private static bool IsEnabled(ModMetadata modMetadata, DirectoryInfo modDir)
++            => modMetadata.Mods.FirstOrDefault(x => modDir.Parent.FullName.Equals(x.Path) || x.Path == modDir.FullName + "/")?.Enabled ?? true;
++
+         private static void AddModsFromDirectory(ModCache mods, DirectoryInfo dir, ModMetadata modMetadata)
+         {
+             System.Text.StringBuilder types = new();
+@@ -175,23 +180,24 @@ namespace Ryujinx.HLE.HOS
+ 
+                 if (StrEquals(RomfsDir, modDir.Name))
+                 {
+-                    Mod modData = modMetadata.Mods.FirstOrDefault(x => modDir.Parent.FullName.Equals(x.Path));
+-                    bool enabled = modData?.Enabled ?? true;
++                    bool enabled = IsEnabled(modMetadata, modDir);
+ 
+                     mods.RomfsDirs.Add(mod = new Mod<DirectoryInfo>(dir.Name, modDir, enabled));
+                     types.Append('R');
+                 }
+                 else if (StrEquals(ExefsDir, modDir.Name))
+                 {
+-                    Mod modData = modMetadata.Mods.FirstOrDefault(x => modDir.Parent.FullName.Equals(x.Path));
+-                    bool enabled = modData?.Enabled ?? true;
++                    bool enabled = IsEnabled(modMetadata, modDir);
+ 
+                     mods.ExefsDirs.Add(mod = new Mod<DirectoryInfo>(dir.Name, modDir, enabled));
+                     types.Append('E');
+                 }
+                 else if (StrEquals(CheatDir, modDir.Name))
+                 {
+-                    types.Append('C', QueryCheatsDir(mods, modDir));
++                    if (IsEnabled(modMetadata, modDir))
++                    {
++                        types.Append('C', QueryCheatsDir(mods, modDir));
++                    }
+                 }
+                 else
+                 {
+@@ -294,7 +300,11 @@ namespace Ryujinx.HLE.HOS
+                 Mod modData = modMetadata.Mods.FirstOrDefault(x => fsFile.FullName.Contains(x.Path));
+                 bool enabled = modData == null || modData.Enabled;
+ 
+-                mods.ExefsContainers.Add(new Mod<FileInfo>($"<{applicationDir.Name} ExeFs>", fsFile, enabled));
++                // ReplaceExefsPartition uses whatever is listed.
++                if (enabled)
++                {
++                    mods.ExefsContainers.Add(new Mod<FileInfo>($"<{applicationDir.Name} ExeFs>", fsFile, enabled));
++                }
+             }
+ 
+             AddModsFromDirectory(mods, applicationDir, modMetadata);
 diff --git a/src/Ryujinx.HLE/Loaders/Processes/Extensions/NcaExtensions.cs b/src/Ryujinx.HLE/Loaders/Processes/Extensions/NcaExtensions.cs
 index c1d9b9f791612ac42aa75f515fafdfc3afc3ee6a..3f1d89b39a027d649472e130e401bcdd82b924cb 100644
 --- a/src/Ryujinx.HLE/Loaders/Processes/Extensions/NcaExtensions.cs
@@ -916,10 +1173,17 @@ index d3b24b7b7c62c91f4fa9b4daccdeaab0f4a485b4..058f990204bdb27e90433d87aa18d16b
  #pragma warning disable IDE0055 // Disable formatting
              ProcessManagerService.PmClient  = Server.CreatePrivilegedHorizonClient();
 diff --git a/src/Ryujinx.Horizon/Horizon.cs b/src/Ryujinx.Horizon/Horizon.cs
-index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..2a3e1e3af2831be77cf9a7e55c0893d62de40394 100644
+index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..6e76f7fb930946e08a0febbdd97c7963c43f62f4 100644
 --- a/src/Ryujinx.Horizon/Horizon.cs
 +++ b/src/Ryujinx.Horizon/Horizon.cs
-@@ -139,11 +139,12 @@ namespace Ryujinx.Horizon
+@@ -1,5 +1,6 @@
+ using ARMeilleure.Translation;
+ using Ryujinx.Common.Logging;
++using Ryujinx.Common.SystemInterop;
+ using Ryujinx.Horizon.Common;
+ using Ryujinx.Horizon.Kernel;
+ using Ryujinx.Horizon.Kernel.Common;
+@@ -139,11 +140,12 @@ namespace Ryujinx.Horizon
                  KernelConstants.UserSlabHeapItemSize,
                  KernelConstants.UserSlabHeapSize);
              
@@ -934,7 +1198,7 @@ index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..2a3e1e3af2831be77cf9a7e55c0893d6
              
              State = new SystemStateMgr();
              
-@@ -160,14 +161,17 @@ namespace Ryujinx.Horizon
+@@ -160,14 +162,18 @@ namespace Ryujinx.Horizon
              CurrentThread = thread;
          }
          
@@ -945,6 +1209,7 @@ index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..2a3e1e3af2831be77cf9a7e55c0893d6
          {
              void PreemptionThreadStart()
              {
++                HostThreadPriority.MarkCurrentThreadAsGame();
                  KScheduler.PreemptionThreadLoop();
              }
  
@@ -954,7 +1219,7 @@ index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..2a3e1e3af2831be77cf9a7e55c0893d6
          }
  
          public KProcess GetProcessByPid(ulong pid) => Processes.GetValueOrDefault(pid);
-@@ -350,6 +354,10 @@ namespace Ryujinx.Horizon
+@@ -350,6 +356,10 @@ namespace Ryujinx.Horizon
                              process.Close();
                          }
  
@@ -965,7 +1230,7 @@ index a99fc3ca70c1871cd7fc353b9ef93927a85ea8fc..2a3e1e3af2831be77cf9a7e55c0893d6
                          // Terminate services
                          ServiceTable.ServiceShutdownEvent.Set();
                  
-@@ -376,6 +384,16 @@ namespace Ryujinx.Horizon
+@@ -376,6 +386,16 @@ namespace Ryujinx.Horizon
              
              Running = false;
  
@@ -1015,6 +1280,26 @@ index ca090b01ad17f5c9e9266a70ffb38ab4867a5b49..46766feb0873edecffeff6f6b528889d
          public void Close()
          {
              int newRefCount = Interlocked.Decrement(ref _referenceCount);
+diff --git a/src/Ryujinx.Horizon/Kernel/Common/KTimeManager.cs b/src/Ryujinx.Horizon/Kernel/Common/KTimeManager.cs
+index 96496e51b628bb0192627017e93868bb33a9ef95..26ede7c0cb6671867fdf496e652b89e2469d6947 100644
+--- a/src/Ryujinx.Horizon/Kernel/Common/KTimeManager.cs
++++ b/src/Ryujinx.Horizon/Kernel/Common/KTimeManager.cs
+@@ -1,5 +1,6 @@
+ using Ryujinx.Common;
+ using Ryujinx.Common.PreciseSleep;
++using Ryujinx.Common.SystemInterop;
+ using Ryujinx.Horizon.Kernel.Threading;
+ using System;
+ using System.Collections.Generic;
+@@ -90,6 +91,8 @@ namespace Ryujinx.Horizon.Kernel.Common
+ 
+         private static void WaitAndCheckScheduledObjects()
+         {
++            HostThreadPriority.MarkCurrentThreadAsTimeCritical();
++
+             WaitingThread next;
+ 
+             using (_waitEvent = PreciseSleepHelper.CreateEvent())
 diff --git a/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs b/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs
 index 7893f0b873f56ed483d3f493dfccbd67f92b6b62..0f4be4bb1413d2b400cc0eaf9b1532dce6b6aaa7 100644
 --- a/src/Ryujinx.Horizon/Kernel/Common/KernelInit.cs
@@ -1147,10 +1432,17 @@ index 1f1528763e4ae5c248d84b11a208e8c44d63f28d..5920cbfc86407c0c4c36eeffa531f856
                              break;
                          }
 diff --git a/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs b/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs
-index 8bc7413487d62cf6edcda9ecdadbce10cc6955e0..69a7ca758c62c73cc310600a19ef42ce4e0ec940 100644
+index 8bc7413487d62cf6edcda9ecdadbce10cc6955e0..706dded3aa15c8d5236626c1d082db101cd2a26b 100644
 --- a/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs
 +++ b/src/Ryujinx.Horizon/Kernel/Threading/KThread.cs
-@@ -334,6 +334,10 @@ namespace Ryujinx.Horizon.Kernel.Threading
+@@ -1,5 +1,6 @@
+ using ARMeilleure.State;
+ using Ryujinx.Common.Logging;
++using Ryujinx.Common.SystemInterop;
+ using Ryujinx.Cpu;
+ using Ryujinx.Horizon.Common;
+ using Ryujinx.Horizon.Kernel.Common;
+@@ -334,6 +335,10 @@ namespace Ryujinx.Horizon.Kernel.Threading
                  if ((SchedFlags & ThreadSchedState.LowMask) == ThreadSchedState.Initialized)
                  {
                      SchedFlags = ThreadSchedState.Terminated;
@@ -1161,7 +1453,7 @@ index 8bc7413487d62cf6edcda9ecdadbce10cc6955e0..69a7ca758c62c73cc310600a19ef42ce
                      return ThreadSchedState.Terminated;
                  }
                  
-@@ -1271,7 +1275,42 @@ namespace Ryujinx.Horizon.Kernel.Threading
+@@ -1271,8 +1276,45 @@ namespace Ryujinx.Horizon.Kernel.Threading
              Interlocked.Add(ref _totalTimeRunning, ticks);
          }
  
@@ -1187,7 +1479,7 @@ index 8bc7413487d62cf6edcda9ecdadbce10cc6955e0..69a7ca758c62c73cc310600a19ef42ce
 +        }
 +
          private void ThreadStart()
-+        {
+         {
 +            Interlocked.Increment(ref _liveHostThreads);
 +
 +            try
@@ -1201,9 +1493,12 @@ index 8bc7413487d62cf6edcda9ecdadbce10cc6955e0..69a7ca758c62c73cc310600a19ef42ce
 +        }
 +
 +        private void HostThreadMain()
-         {
++        {
++            HostThreadPriority.MarkCurrentThreadAsGame();
++
              _protectedSchedulerWaitEvent.Wait();
              DebugHalt.Reset();
+             
 diff --git a/src/Ryujinx.Horizon/Sdk/Account/Impl/AccountManager.cs b/src/Ryujinx.Horizon/Sdk/Account/Impl/AccountManager.cs
 index b2ae37a337cfc3548b420725ca23655287f37505..4c35f5767f5a353a8c73a407c8c6e59bd22d2ea7 100644
 --- a/src/Ryujinx.Horizon/Sdk/Account/Impl/AccountManager.cs
@@ -2816,10 +3111,18 @@ index 77aaf8c92b5d8bf30d78fc4930a3ca2bbd7b8c36..8c72d09dfcecd54fc0462c2364852144
                  deviceFile.Path = path;
  
 diff --git a/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs b/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
-index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..e396cdd276074a5f9eba25b4fb3a17b44713d146 100644
+index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..ddd9c638e0366e721190f1cd08376b27e9b0921c 100644
 --- a/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
 +++ b/src/Ryujinx.Horizon/Services/NvnFlinger/SurfaceFlinger.cs
-@@ -124,7 +124,7 @@ namespace Ryujinx.Horizon.Services.NvnFlinger
+@@ -2,6 +2,7 @@ using Ryujinx.Common;
+ using Ryujinx.Common.Configuration;
+ using Ryujinx.Common.Logging;
+ using Ryujinx.Common.PreciseSleep;
++using Ryujinx.Common.SystemInterop;
+ using Ryujinx.Graphics.GAL;
+ using Ryujinx.Graphics.Gpu;
+ using Ryujinx.Horizon.Common;
+@@ -124,7 +125,7 @@ namespace Ryujinx.Horizon.Services.NvnFlinger
          private void UpdateSwapInterval(int swapInterval)
          {
              _swapInterval = swapInterval;
@@ -2828,7 +3131,16 @@ index 6f7cd5ef4ca45e061f2d49d1ebd03777f3a4ddd5..e396cdd276074a5f9eba25b4fb3a17b4
  
              // If the swap interval is 0, Game VSync is disabled.
              if (_swapInterval == 0)
-@@ -570,9 +570,12 @@ namespace Ryujinx.Horizon.Services.NvnFlinger
+@@ -342,6 +343,8 @@ namespace Ryujinx.Horizon.Services.NvnFlinger
+ 
+         private void HandleComposition()
+         {
++            HostThreadPriority.MarkCurrentThreadAsTimeCritical();
++
+             _isRunning = true;
+ 
+             long lastTicks = PerformanceCounter.ElapsedTicks;
+@@ -570,9 +573,12 @@ namespace Ryujinx.Horizon.Services.NvnFlinger
          {
              _isRunning = false;
  
@@ -3388,7 +3700,7 @@ index 7b7dfbd6756ce320a796bb549b4deb7b9d4c23fb..b410f4a02bb32c84f867c881fe5918d7
  using System.IO;
  using System.Runtime.InteropServices;
 diff --git a/src/Ryujinx.Library/Library.cs b/src/Ryujinx.Library/Library.cs
-index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d5dbe4232 100644
+index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..a7aa97bc8fbe396c5b3a688946d120d5c73fa34b 100644
 --- a/src/Ryujinx.Library/Library.cs
 +++ b/src/Ryujinx.Library/Library.cs
 @@ -21,9 +21,11 @@ using Ryujinx.Graphics.OpenGL;
@@ -3484,7 +3796,17 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
              }
  
              // :3
-@@ -202,7 +213,7 @@ namespace Ryujinx.Library
+@@ -179,6 +190,9 @@ namespace Ryujinx.Library
+             _emulationContext?.SetUnboundedPresentTargetFps(targetFps);
+         }
+ 
++        [UnmanagedCallersOnly(EntryPoint = "set_game_thread_priority")]
++        public static void SetGameThreadPriority(byte enabled) => HostThreadPriority.Configure(enabled != 0);
++
+         [UnmanagedCallersOnly(EntryPoint = "stop_emulation")]
+         public static void StopEmulation()
+         {
+@@ -202,7 +216,7 @@ namespace Ryujinx.Library
          {
              if (_emulationContext != null && _emulationContext.System != null)
              {
@@ -3493,7 +3815,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
              }
          }
  
-@@ -334,7 +345,7 @@ namespace Ryujinx.Library
+@@ -334,7 +348,7 @@ namespace Ryujinx.Library
              saveDataId = default;
              error = null;
  
@@ -3502,7 +3824,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
  
              LibHac.Result result = horizonClient.Fs.FindSaveDataWithFilter(out SaveDataInfo saveDataInfo, SaveDataSpaceId.User, in filter);
  
-@@ -348,7 +359,7 @@ namespace Ryujinx.Library
+@@ -348,7 +362,7 @@ namespace Ryujinx.Library
                  control.UserAccountSaveDataSize = 0x4000;
                  control.UserAccountSaveDataJournalSize = 0x4000;
  
@@ -3511,7 +3833,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
  
                  result = horizonClient.Fs.EnsureApplicationSaveData(out _, new LibHac.Ncm.ApplicationId(titleId), in control, in user);
  
-@@ -396,7 +407,7 @@ namespace Ryujinx.Library
+@@ -396,7 +410,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -3520,7 +3842,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
              _accountManager.DeleteUser(userIdObj);
          }
  
-@@ -405,7 +416,7 @@ namespace Ryujinx.Library
+@@ -405,7 +419,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -3529,7 +3851,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
              _accountManager.OpenUser(userIdObj);
          }
  
-@@ -414,7 +425,7 @@ namespace Ryujinx.Library
+@@ -414,7 +428,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -3538,7 +3860,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
              _accountManager.OpenUser(userIdObj);
          }
  
-@@ -503,7 +514,7 @@ namespace Ryujinx.Library
+@@ -503,7 +517,7 @@ namespace Ryujinx.Library
  
              try
              {
@@ -3547,7 +3869,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
  
                  using IFileSystem pfs = PartitionFileSystemUtils.OpenApplicationFileSystem(containerPath, _virtualFileSystem);
                  _virtualFileSystem.ImportTickets(pfs);
-@@ -601,6 +612,9 @@ namespace Ryujinx.Library
+@@ -601,6 +615,9 @@ namespace Ryujinx.Library
          {
              try
              {
@@ -3557,7 +3879,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
                  var version = _contentManager.GetCurrentFirmwareVersion();
  
                  if (version != null)
-@@ -900,13 +914,9 @@ namespace Ryujinx.Library
+@@ -900,13 +917,9 @@ namespace Ryujinx.Library
          
          static void Load(Options option)
          {
@@ -3573,7 +3895,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
              _userChannelPersistence = new UserChannelPersistence();
  
              GraphicsConfig.EnableMacroJit = false;
-@@ -1023,48 +1033,48 @@ namespace Ryujinx.Library
+@@ -1023,48 +1036,48 @@ namespace Ryujinx.Library
              else
                  appleHV = options.UseHypervisor;
  
@@ -3654,7 +3976,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
          }
          
          private static void SetupProgressHandler()
-@@ -1150,13 +1160,13 @@ namespace Ryujinx.Library
+@@ -1150,13 +1163,13 @@ namespace Ryujinx.Library
  
              _emulationContext = InitializeEmulationContext(window, renderer, options);
  
@@ -3670,7 +3992,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..0e232730ae533697aaea5dbf26437b9d
                  path = contentPath;
              }
  
-@@ -1242,7 +1252,7 @@ namespace Ryujinx.Library
+@@ -1242,7 +1255,7 @@ namespace Ryujinx.Library
          public static GameInfoNative GetGameInfoNative(int descriptor, nint extensionPtr)
          {
              if (_virtualFileSystem == null)
@@ -3768,10 +4090,15 @@ index e8b7ac41954eda2f28126d8dde611ed0969cf7c7..baeacfdbb02ef82c0b91cbcad32bf548
  using LibHac.Common;
  using LibHac.Ns;
 diff --git a/src/Ryujinx.Library/Window/WindowBase.cs b/src/Ryujinx.Library/Window/WindowBase.cs
-index a64b53ecd0a82684aa745feacf2cd4c892c729ec..e96dd5c3dd72b0fec18c72d3c59dd28b750a4a83 100644
+index a64b53ecd0a82684aa745feacf2cd4c892c729ec..2b71fde1a72b6d0da489da96ea425658db6819b1 100644
 --- a/src/Ryujinx.Library/Window/WindowBase.cs
 +++ b/src/Ryujinx.Library/Window/WindowBase.cs
-@@ -6,8 +6,13 @@ using Ryujinx.Graphics.GAL;
+@@ -2,12 +2,18 @@ using Ryujinx.Common.Configuration;
+ using Ryujinx.Common.Configuration.Hid;
+ using Ryujinx.Common.Logging;
+ using Ryujinx.Common.Callbacks;
++using Ryujinx.Common.SystemInterop;
+ using Ryujinx.Graphics.GAL;
  using Ryujinx.Graphics.GAL.Multithreading;
  using Ryujinx.Graphics.Gpu;
  using Ryujinx.HLE.HOS.Applets;
@@ -3787,7 +4114,7 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..e96dd5c3dd72b0fec18c72d3c59dd28b
  using Ryujinx.HLE.UI;
  using Ryujinx.Input;
  using Ryujinx.Input.HLE;
-@@ -143,8 +148,7 @@ namespace Ryujinx.Library
+@@ -143,8 +149,7 @@ namespace Ryujinx.Library
  
              Renderer = renderer;
  
@@ -3797,7 +4124,25 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..e96dd5c3dd72b0fec18c72d3c59dd28b
          }
  
          [UnmanagedCallersOnly(EntryPoint = "set_view_size")]
-@@ -255,7 +259,7 @@ namespace Ryujinx.Library
+@@ -191,6 +196,8 @@ namespace Ryujinx.Library
+ 
+         public void Render()
+         {
++            HostThreadPriority.MarkCurrentThreadAsGame();
++
+             InitializeWindowRenderer();
+ 
+             Device.Gpu.Renderer.Initialize(_glLogLevel);
+@@ -207,6 +214,8 @@ namespace Ryujinx.Library
+ 
+             Device.Gpu.Renderer.RunLoop(() =>
+             {
++                HostThreadPriority.MarkCurrentThreadAsGame();
++
+                 Device.Gpu.SetGpuThread();
+                 Device.Gpu.InitializeShaderCache(_gpuCancellationTokenSource.Token);
+ 
+@@ -255,7 +264,7 @@ namespace Ryujinx.Library
                          /*
                              Device.EnableDeviceVsync,
                              dockedMode,
@@ -3806,7 +4151,7 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..e96dd5c3dd72b0fec18c72d3c59dd28b
                              $"Game: {Device.Statistics.GetGameFrameRate():00.00} FPS ({Device.Statistics.GetGameFrameTime():00.00} ms)",
                              $"FIFO: {Device.Statistics.GetFifoPercent():0.00} %",
                              $"GPU: {_gpuDriverName}"));
-@@ -346,7 +350,7 @@ namespace Ryujinx.Library
+@@ -346,7 +355,7 @@ namespace Ryujinx.Library
                  TouchScreenManager.Update(false);
              }
  
@@ -3815,7 +4160,7 @@ index a64b53ecd0a82684aa745feacf2cd4c892c729ec..e96dd5c3dd72b0fec18c72d3c59dd28b
  
              MouseDriver.UpdatePosition();
  
-@@ -492,14 +496,14 @@ namespace Ryujinx.Library
+@@ -492,14 +501,14 @@ namespace Ryujinx.Library
              return new NativeDynamicTextInputHandler();
          }
  

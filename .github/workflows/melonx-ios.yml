@@ -47,6 +47,12 @@ jobs:
         run: |
           xcrun swiftc -O ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Core/Controllers/Motion/DeviceMotionSettings.swift ios/MeloIntegration/DeviceMotionChecks.swift -o ios/build/DeviceMotionChecks
           ios/build/DeviceMotionChecks
+      - name: Check mod switches and the Launch Game shortcut
+        run: |
+          xcrun swiftc ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Core/ModSwitches.swift \
+            ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Common/Intents/GameNameMatch.swift \
+            ios/MeloIntegration/ModAndShortcutChecks.swift -o ios/build/ModAndShortcutChecks
+          ios/build/ModAndShortcutChecks
       - name: Check iOS CPU memory-table regression
         run: dotnet run --project ios/MeloIntegration/MemoryChecks -c Release -p:RestoreConfigFile="$PWD/ios/MeloIntegration/nuget.config" -p:NuGetAudit=false -p:BuildInParallel=false -p:UseSharedCompilation=false -p:GeneratePackageOnBuild=false
       # Starts and stops the real engine repeatedly in one process. Passes on Windows; advisory here
