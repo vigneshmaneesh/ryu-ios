@@ -16,6 +16,12 @@ nonisolated struct SpeedReport: Codable, Equatable {
         }
     }
 
+    static let key = "speedReport"
+    static let title = "Speed Report"
+    static let detail = "Notes what slows each game down and shows it in Game Info on Console Home. Applies the next time a game starts."
+
+    static var isEnabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+
     var date, playedSeconds, averageFps, targetFps, startFps, endFps: Double
     var hitches, lostMs: Causes
     var hottest: Int

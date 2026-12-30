@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 @_silgen_name("save_session_data")
@@ -5,6 +6,9 @@ nonisolated fileprivate func save_session_data()
 
 @_silgen_name("set_device_heat")
 nonisolated fileprivate func set_device_heat(_ level: UInt8)
+
+@_silgen_name("set_speed_report")
+nonisolated fileprivate func set_speed_report(_ enabled: UInt8)
 
 /// Keeps the running game's graphics cache and speed report from being lost, and tells the engine how
 /// hot the device is.
@@ -32,7 +36,9 @@ enum SessionData {
         saveTask = .invalid
     }
 
-    static func watchHeat() {
+    /// Call right before the engine starts a game.
+    static func begin() {
+        set_speed_report(SpeedReport.isEnabled ? 1 : 0)
         sendHeat()
         guard heatObserver == nil else { return }
         heatObserver = NotificationCenter.default.addObserver(
@@ -43,5 +49,13 @@ enum SessionData {
 
     private static func sendHeat() {
         set_device_heat(UInt8(clamping: ProcessInfo.processInfo.thermalState.rawValue))
+    }
+}
+
+struct SpeedReportToggle: View {
+    @AppStorage(SpeedReport.key) private var isOn = true
+
+    var body: some View {
+        NativeToggleRow(SpeedReport.title, icon: "chart.xyaxis.line", isOn: $isOn, info: SpeedReport.detail)
     }
 }

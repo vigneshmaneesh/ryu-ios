@@ -132,7 +132,7 @@ struct ConsoleGameInfoView: View {
             notice = nil
         }
         .task(id: game.fileURL) {
-            speed = SpeedReport.load(documents: URL.documentsDirectory.path, titleId: game.titleId)
+            speed = !SpeedReport.isEnabled ? nil : SpeedReport.load(documents: URL.documentsDirectory.path, titleId: game.titleId)
             let url = game.fileURL
             let size = await Task.detached(priority: .utility) {
                 let scoped = url.startAccessingSecurityScopedResource()

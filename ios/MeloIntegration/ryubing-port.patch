@@ -138,10 +138,10 @@ index 3569dd968b85d1bdd8ebd8bf66babbb096d1c009..954dd2f88050f8b830438231d6bb0fe7
                  while (_running)
 diff --git a/src/Ryujinx.Common/SpeedReport.cs b/src/Ryujinx.Common/SpeedReport.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..639810b8d94807a9ea2a86bfc80bd94e442abcf8
+index 0000000000000000000000000000000000000000..1196395cae5e73e54464507db933c406d34ae424
 --- /dev/null
 +++ b/src/Ryujinx.Common/SpeedReport.cs
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,415 @@
 +using Ryujinx.Common.Logging;
 +using System;
 +using System.Collections.Generic;
@@ -196,6 +196,9 @@ index 0000000000000000000000000000000000000000..639810b8d94807a9ea2a86bfc80bd94e
 +        private static readonly double[,] _frameWaits = new double[WindowFrames, Waits];
 +        private static readonly double[] _frameTargets = new double[WindowFrames];
 +        private static int _frames;
++
++        /// <summary>The player's choice. Takes effect with the next game.</summary>
++        public static bool Enabled { get; set; } = true;
 +
 +        private static volatile bool _recording;
 +        private static bool _skipNext;
@@ -260,6 +263,13 @@ index 0000000000000000000000000000000000000000..639810b8d94807a9ea2a86bfc80bd94e
 +        {
 +            lock (_lock)
 +            {
++                _recording = Enabled;
++
++                if (!_recording)
++                {
++                    return;
++                }
++
 +                Array.Clear(_waitedTicks);
 +                Array.Clear(_lostMs);
 +                Array.Clear(_hitches);
@@ -273,7 +283,6 @@ index 0000000000000000000000000000000000000000..639810b8d94807a9ea2a86bfc80bd94e
 +                _fullCollections = GC.CollectionCount(2);
 +                _hottest = _heat;
 +                _skipNext = true;
-+                _recording = true;
 +            }
 +        }
 +
@@ -304,6 +313,11 @@ index 0000000000000000000000000000000000000000..639810b8d94807a9ea2a86bfc80bd94e
 +        /// <param name="percent">Share of the time the graphics emulation thread was working</param>
 +        public static void RecordGraphicsBusy(double percent)
 +        {
++            if (!_recording)
++            {
++                return;
++            }
++
 +            lock (_lock)
 +            {
 +                _busySum += percent;
@@ -4445,7 +4459,7 @@ index 7b7dfbd6756ce320a796bb549b4deb7b9d4c23fb..b410f4a02bb32c84f867c881fe5918d7
  using System.IO;
  using System.Runtime.InteropServices;
 diff --git a/src/Ryujinx.Library/Library.cs b/src/Ryujinx.Library/Library.cs
-index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24bca16b58 100644
+index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..b0a8ceb54caea76938ffa1b9ef48cce45a969c19 100644
 --- a/src/Ryujinx.Library/Library.cs
 +++ b/src/Ryujinx.Library/Library.cs
 @@ -21,9 +21,11 @@ using Ryujinx.Graphics.OpenGL;
@@ -4551,7 +4565,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
          [UnmanagedCallersOnly(EntryPoint = "stop_emulation")]
          public static void StopEmulation()
          {
-@@ -202,7 +216,25 @@ namespace Ryujinx.Library
+@@ -202,7 +216,28 @@ namespace Ryujinx.Library
          {
              if (_emulationContext != null && _emulationContext.System != null)
              {
@@ -4563,6 +4577,9 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
 +
 +        [UnmanagedCallersOnly(EntryPoint = "set_device_heat")]
 +        public static void SetDeviceHeat(byte level) => SpeedReport.SetHeat(level);
++
++        [UnmanagedCallersOnly(EntryPoint = "set_speed_report")]
++        public static void SetSpeedReport(byte enabled) => SpeedReport.Enabled = enabled != 0;
 +
 +        // Slow enough to need a thread of its own.
 +        [UnmanagedCallersOnly(EntryPoint = "save_session_data")]
@@ -4578,7 +4595,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
              }
          }
  
-@@ -334,7 +366,7 @@ namespace Ryujinx.Library
+@@ -334,7 +369,7 @@ namespace Ryujinx.Library
              saveDataId = default;
              error = null;
  
@@ -4587,7 +4604,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
  
              LibHac.Result result = horizonClient.Fs.FindSaveDataWithFilter(out SaveDataInfo saveDataInfo, SaveDataSpaceId.User, in filter);
  
-@@ -348,7 +380,7 @@ namespace Ryujinx.Library
+@@ -348,7 +383,7 @@ namespace Ryujinx.Library
                  control.UserAccountSaveDataSize = 0x4000;
                  control.UserAccountSaveDataJournalSize = 0x4000;
  
@@ -4596,7 +4613,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
  
                  result = horizonClient.Fs.EnsureApplicationSaveData(out _, new LibHac.Ncm.ApplicationId(titleId), in control, in user);
  
-@@ -396,7 +428,7 @@ namespace Ryujinx.Library
+@@ -396,7 +431,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -4605,7 +4622,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
              _accountManager.DeleteUser(userIdObj);
          }
  
-@@ -405,7 +437,7 @@ namespace Ryujinx.Library
+@@ -405,7 +440,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -4614,7 +4631,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
              _accountManager.OpenUser(userIdObj);
          }
  
-@@ -414,7 +446,7 @@ namespace Ryujinx.Library
+@@ -414,7 +449,7 @@ namespace Ryujinx.Library
          {
              string name = Marshal.PtrToStringAnsi(userId);
  
@@ -4623,7 +4640,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
              _accountManager.OpenUser(userIdObj);
          }
  
-@@ -503,7 +535,7 @@ namespace Ryujinx.Library
+@@ -503,7 +538,7 @@ namespace Ryujinx.Library
  
              try
              {
@@ -4632,7 +4649,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
  
                  using IFileSystem pfs = PartitionFileSystemUtils.OpenApplicationFileSystem(containerPath, _virtualFileSystem);
                  _virtualFileSystem.ImportTickets(pfs);
-@@ -601,6 +633,9 @@ namespace Ryujinx.Library
+@@ -601,6 +636,9 @@ namespace Ryujinx.Library
          {
              try
              {
@@ -4642,7 +4659,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
                  var version = _contentManager.GetCurrentFirmwareVersion();
  
                  if (version != null)
-@@ -900,13 +935,9 @@ namespace Ryujinx.Library
+@@ -900,13 +938,9 @@ namespace Ryujinx.Library
          
          static void Load(Options option)
          {
@@ -4658,7 +4675,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
              _userChannelPersistence = new UserChannelPersistence();
  
              GraphicsConfig.EnableMacroJit = false;
-@@ -1023,48 +1054,48 @@ namespace Ryujinx.Library
+@@ -1023,48 +1057,48 @@ namespace Ryujinx.Library
              else
                  appleHV = options.UseHypervisor;
  
@@ -4739,7 +4756,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
          }
          
          private static void SetupProgressHandler()
-@@ -1111,7 +1142,9 @@ namespace Ryujinx.Library
+@@ -1111,7 +1145,9 @@ namespace Ryujinx.Library
              DisplaySleep.Prevent();
  
              _window.Initialize(_emulationContext, _inputConfiguration, _enableKeyboard, _enableMouse);
@@ -4749,7 +4766,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
  
              _emulationContext.Dispose();
              _window.Dispose();
-@@ -1150,13 +1183,13 @@ namespace Ryujinx.Library
+@@ -1150,13 +1186,13 @@ namespace Ryujinx.Library
  
              _emulationContext = InitializeEmulationContext(window, renderer, options);
  
@@ -4765,7 +4782,7 @@ index b95d4ec42ad42dfec79423adcb6ee99d07424bb6..3be79caa61dde1bac68b8464fd482d24
                  path = contentPath;
              }
  
-@@ -1242,7 +1275,7 @@ namespace Ryujinx.Library
+@@ -1242,7 +1278,7 @@ namespace Ryujinx.Library
          public static GameInfoNative GetGameInfoNative(int descriptor, nint extensionPtr)
          {
              if (_virtualFileSystem == null)

@@ -136,6 +136,7 @@ struct ConsoleSettingsView: View {
     @AppStorage("hasSetupFinished") private var hasSetupFinished: Bool = false
     @AppStorage(MetalFxBridge.preferMetal4Key) private var preferMetal4 = false
     @AppStorage(GameThreadPriority.key) private var prioritizeGameThreads = true
+    @AppStorage(SpeedReport.key) private var speedReport = true
 
     @State private var category: ConsoleSettingsCategory = .graphics
     @State private var zone: ConsoleZone = .rail
@@ -1242,6 +1243,9 @@ struct ConsoleSettingsView: View {
         rows.append(.toggle("system.threadpriority", GameThreadPriority.title, symbol: "gauge.with.dots.needle.67percent",
                             isOn: $prioritizeGameThreads,
                             detail: GameThreadPriority.detail))
+        rows.append(.toggle("system.speedreport", SpeedReport.title, symbol: "chart.xyaxis.line",
+                            isOn: $speedReport,
+                            detail: SpeedReport.detail))
 
         rows.append(.header("system.jit.header", "JIT & Updates"))
         let jitProvider: Binding<JITProvider> = native.jitProvider(JITProvider.stikdebug).projectedValue

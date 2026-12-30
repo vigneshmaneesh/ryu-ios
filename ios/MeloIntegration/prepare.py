@@ -2417,7 +2417,7 @@ def apply_game_thread_priority(swift):
          '        gameThread.stackSize = 8 * 1024 * 1024\n        GameThreadPriority.apply(to: gameThread)\n')
     edit(swift + 'UI/Main/Settings/SettingsView.swift',
          '                .pickerStyle(.menu)\n            } header: {\n                Text("CPU Configuration")',
-         '                .pickerStyle(.menu)\n                GameThreadPriorityToggle()\n            } header: {\n                Text("CPU Configuration")')
+         '                .pickerStyle(.menu)\n                GameThreadPriorityToggle()\n                SpeedReportToggle()\n            } header: {\n                Text("CPU Configuration")')
 
 def apply_mod_switches(swift):
     '''Upstream saves the Mod Manager switches to a file the engine never reads. See overlay ModSwitches.swift.'''
@@ -2458,7 +2458,7 @@ def apply_session_data(swift):
          '''            Ryujinx.togglePauseEmulation(_isPaused)
             if newValue, isRunning.isRunning() { SessionData.save() }
 ''')
-    edit(controller, '        MetalFxBridge.beginSession()\n', '        MetalFxBridge.beginSession()\n        SessionData.watchHeat()\n')
+    edit(controller, '        MetalFxBridge.beginSession()\n', '        MetalFxBridge.beginSession()\n        SessionData.begin()\n')
 
 def apply_launch_game_match(swift):
     '''Upstream compared the game's name with title IDs, which always "found" an arbitrary game.'''

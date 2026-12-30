@@ -107,13 +107,25 @@ static class SpeedReportChecks
         GameSession.End();
         Expect(Number(Read(), "playedSeconds") == 80, "short session");
 
+        // Switched off: nothing is timed or written, and it works again once switched on.
+        SpeedReport.Enabled = false;
+        GameSession.Begin(Title);
+        Expect(SpeedReport.Start() == 0, "off times nothing");
+        Frames(2400, Sixty);
+        GameSession.Save();
+        SpeedReport.Enabled = true;
+        Expect(SpeedReport.Start() == 0, "on again only with the next game");
+        GameSession.End();
+        Expect(Number(Read(), "playedSeconds") == 80, "off writes nothing");
+        Expect(Number(Session(() => Frames(2400, Sixty)), "playedSeconds") == 40, "on again");
+
         GameSession.Begin(null);
         Expect(GameSession.DataPath == null, "homebrew has no folder");
         Frames(2400, Sixty);
         GameSession.End();
         Expect(SpeedReport.Start() == 0, "nothing is timed between games");
 
-        Console.WriteLine("PASS speed report: steady 60 and 30, sustained slowness, menus, routine waits, uneven frames, dips, hitches, loading, pauses, heat, saving part-way and short sessions.");
+        Console.WriteLine("PASS speed report: steady 60 and 30, sustained slowness, menus, routine waits, uneven frames, dips, hitches, loading, pauses, heat, saving part-way, short sessions and the switch.");
     }
 
     private static JsonElement Session(Action play, int asked = 60)

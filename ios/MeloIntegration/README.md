@@ -49,7 +49,8 @@ app leaves the screen (`SessionData.swift`).
 
 `SpeedReport.cs` times what the engine waits for (shaders, the graphics chip, game code,
 memory clean-up) and writes `games/<title ID>/speed-report.json` after a session of at
-least 30 seconds. Game Info shows it. `speed-report-sample.json` keeps the engine's and
+least 30 seconds. Game Info shows it. "Speed Report" in Settings > System (on by default,
+read when a game starts) stops all of the timing. `speed-report-sample.json` keeps the engine's and
 the app's idea of the file the same. Waits are timed with `SpeedReport.Start`/`Stop`;
 time only waits that a frame depends on.
 
