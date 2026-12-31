@@ -819,6 +819,7 @@ def prepare(offline=False):
     apply_session_data(swift)
     apply_game_settings(swift)
     remove_memorial(swift)
+    remove_credits_section(swift)
     apply_ldn_unicast_discovery(swift)
     # The host menu is revealed only by a narrow top-edge strip above gameplay.
     # Replace the old hide switch, including existing saved values.
@@ -2572,6 +2573,24 @@ def remove_memorial(swift):
     )
     
 ''', '')
+
+
+def remove_credits_section(swift):
+    '''The owner wants no credits in Settings. The licence of the cartridge model asks for them, so build.sh
+    puts CREDITS.md with the app's other notices.'''
+    settings = DEST / (swift + 'UI/Main/Settings/SettingsView.swift')
+    source = settings.read_text(encoding='utf-8-sig')
+    start = source.index('            \n            Section("Reference/Credits") {\n')
+    end = source.index('\n            }\n', start) + len('\n            }\n')
+    settings.write_text(source[:start] + source[end:], encoding='utf-8', newline='\n')
+    strings = DEST / (swift + 'Assets/Localizable.xcstrings')
+    source = strings.read_text(encoding='utf-8-sig')
+    for text in ('Reference/Credits', 'https://skfb.ly/', 'https://www.printables.com/', 'Socket by @depmots',
+                 '3D Cartridge Inspiration:', '\\"Nintendo Switch Cartridge\\" Model:'):
+        start = source.index('    "' + text)
+        source = source[:start] + source[source.index('\n    },\n', start) + len('\n    },\n'):]
+    json.loads(source)
+    strings.write_text(source, encoding='utf-8', newline='\n')
 
 
 def apply_launch_game_match(swift):

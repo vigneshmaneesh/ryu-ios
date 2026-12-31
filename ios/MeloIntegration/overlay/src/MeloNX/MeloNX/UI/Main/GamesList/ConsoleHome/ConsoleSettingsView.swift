@@ -1612,14 +1612,6 @@ struct ConsoleSettingsView: View {
         rows.append(contentsOf: entitlementRows())
         rows.append(contentsOf: liveContainerRows())
         rows.append(contentsOf: systemInfoRows(prefix: "about"))
-
-        rows.append(.header("about.credits.header", "Reference/Credits"))
-        rows.append(.info("about.credits.sketchfab", "Cartridge Model", value: "crocoman2019", symbol: "cube",
-                          detail: "https://skfb.ly/oL6So by crocoman2019 is licensed under Creative Commons Attribution (https://creativecommons.org/licenses/by/4.0/)."))
-        rows.append(.info("about.credits.printables", "Cartridge Model", value: "@link270_69760", symbol: "cube",
-                          detail: "https://www.printables.com/model/31474-nintendo-switch-cartridge by @link270_69760 is licensed under Creative Commons Attribution (https://creativecommons.org/licenses/by/4.0/)."))
-        rows.append(.info("about.credits.socket", "3D Cartridge Inspiration", value: "@depmots", symbol: "sparkles",
-                          detail: "Socket by @depmots (https://depmots.com/socket) was the inspiration for the 3D cartridge look."))
         return rows
     }
 

@@ -46,6 +46,7 @@ mkdir -p "$app/SourceNotices"
 cp "$source_root/LICENSE.txt" "$source_root/README.md" "$source_root/integration-provenance.json" "$app/SourceNotices/"
 cp "$source_root/distribution/legal/THIRDPARTY.md" "$app/SourceNotices/"
 cp ios/SecurityReview/MELO-NX-REVIEW.md "$app/SourceNotices/"
+cp ios/MeloIntegration/CREDITS.md "$app/SourceNotices/"
 cp ios/MeloIntegration/Fsr/README.md "$app/SourceNotices/FSR-SHADERS.md"
 cp ios/MeloIntegration/Fsr/upstream/ffx_fsr1.h "$app/SourceNotices/AMD-ffx_fsr1.h"
 find "$source_root/src/Ryujinx.Library/bin/Release/net10.0/ios-arm64" -name 'icudt*.dat' -exec cp {} "$app/" \;
