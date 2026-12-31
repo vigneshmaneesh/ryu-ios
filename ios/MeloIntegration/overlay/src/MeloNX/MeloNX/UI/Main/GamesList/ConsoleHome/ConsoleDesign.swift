@@ -75,13 +75,16 @@ struct ConsoleScreenSpace: ViewModifier {
     var guideColor: Color? = nil
     @AppStorage(ConsoleScreenSpace.key) private var percent = ConsoleScreenSpace.full
     @State private var showingGuide = false
+    /// Measured outside the transform, which would change what the pages measure themselves.
+    @State private var edges = EdgeInsets()
 
     func body(content: Content) -> some View {
         let scale = CGFloat(Self.bounded(percent)) / CGFloat(Self.full)
         content
-            // Keep scrolling tiles inside the new margins. At full size allow the
-            // original edge bleed, without replacing the view during a drag.
-            .clipShape(Rectangle().scale(scale < 1 ? 1 : 3))
+            .environment(\.consoleEdges, edges)
+            // Keep scrolling tiles inside the new margins, which the guide shows: the whole window,
+            // scaled. At full size allow the original edge bleed, without replacing the view during a drag.
+            .clipShape(ConsoleScreenClip(edges: edges, scale: scale < 1 ? 1 : 3))
             .scaleEffect(scale)
             .background(background.ignoresSafeArea())
             // Measure the guide against the entire window, outside the menu's
@@ -104,6 +107,42 @@ struct ConsoleScreenSpace: ViewModifier {
             .onChange(of: guideColor == nil) { _, hidden in
                 if hidden { showingGuide = false }
             }
+            .onGeometryChange(for: EdgeInsets.self, of: { $0.safeAreaInsets }) { edges = $0 }
+    }
+}
+
+extension EnvironmentValues {
+    /// The system's margins around the console screens.
+    @Entry var consoleEdges = EdgeInsets()
+}
+
+/// The window, for content that is laid out inside its safe area.
+private struct ConsoleScreenClip: Shape {
+    let edges: EdgeInsets
+    let scale: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let window = CGRect(x: rect.minX - edges.leading, y: rect.minY - edges.top,
+                            width: rect.width + edges.leading + edges.trailing,
+                            height: rect.height + edges.top + edges.bottom)
+        return Path(window.insetBy(dx: window.width * (1 - scale) / 2, dy: window.height * (1 - scale) / 2))
+    }
+}
+
+/// How far a page's title and button bars reach past the safe area on an iPhone held sideways, so the page
+/// fills the frame that Safe Screen Space shows. The camera cut-out is beside the lists, which stay inside
+/// the safe area, and the button bar stays above the Home indicator.
+struct ConsolePageReach {
+    let leading: CGFloat
+    let trailing: CGFloat
+    let bottom: CGFloat
+
+    init(_ edges: EdgeInsets) {
+        let sideways = edges.leading > 0 || edges.trailing > 0
+        leading = max(0, edges.leading - 40)
+        trailing = max(0, edges.trailing - 40)
+        // More than this is a keyboard.
+        bottom = sideways && edges.bottom <= 40 ? max(0, edges.bottom - 8) : 0
     }
 }
 
@@ -114,10 +153,10 @@ private struct ConsoleScreenGuide: Shape {
 
     func path(in rect: CGRect) -> Path {
         let inset = (1 - scale) / 2
-        let bounds = rect.insetBy(dx: 8 + rect.width * inset, dy: 8 + rect.height * inset)
+        let bounds = rect.insetBy(dx: 4 + rect.width * inset, dy: 4 + rect.height * inset)
         var path = Path()
         guard bounds.width > 0, bounds.height > 0 else { return path }
-        let radius = max(12, (phone ? 48 : 20) - min(rect.width, rect.height) * inset)
+        let radius = max(12, (phone ? 51 : 20) - min(rect.width, rect.height) * inset)
         let r = min(radius, min(bounds.width, bounds.height) / 3)
         for x in [bounds.minX, bounds.maxX] {
             for y in [bounds.minY, bounds.maxY] {
@@ -198,6 +237,7 @@ struct ConsoleHintBar: View {
     let items: [ConsoleHintItem]
     let palette: ConsolePalette
     var size: CGFloat = 15
+    var compact = false
     let send: (MenuNavigation) -> Void
 
     var body: some View {
@@ -222,7 +262,7 @@ struct ConsoleHintBar: View {
             }
             .foregroundStyle(palette.ink)
             .padding(.horizontal, 16)
-            .padding(.vertical, 2)
+            .padding(.vertical, compact ? 0 : 2)
         }
     }
 }
@@ -257,7 +297,7 @@ struct ConsoleTitleBar: View {
             }
             .foregroundStyle(palette.ink)
             .padding(.horizontal, compact ? 16 : 28)
-            .padding(.top, compact ? 7 : 14)
+            .padding(.top, compact ? 10 : 14)
             .padding(.bottom, compact ? 7 : 12)
             Rectangle()
                 .fill(palette.separator)
@@ -276,7 +316,9 @@ struct ConsolePageChrome<Content: View>: View {
     let palette: ConsolePalette
     let send: (MenuNavigation) -> Void
     let content: Content
-    let compact: Bool
+    private let prefersCompact: Bool
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.consoleEdges) private var edges
 
     init(title: String, symbol: String, trailing: String? = nil, hints: [ConsoleHintItem],
          palette: ConsolePalette, compact: Bool = false, send: @escaping (MenuNavigation) -> Void,
@@ -288,16 +330,24 @@ struct ConsolePageChrome<Content: View>: View {
         self.palette = palette
         self.send = send
         self.content = content()
-        self.compact = compact
+        self.prefersCompact = compact
     }
 
     var body: some View {
+        // Every page uses the same sizes on an iPhone held sideways.
+        let compact = prefersCompact || verticalSizeClass == .compact
+        let reach = ConsolePageReach(edges)
         VStack(spacing: 0) {
             ConsoleTitleBar(title: title, symbol: symbol, palette: palette, trailing: trailing, compact: compact)
+                .padding(.leading, -reach.leading)
+                .padding(.trailing, -reach.trailing)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            ConsoleHintBar(items: hints, palette: palette, size: compact ? 13 : 15, send: send)
+            ConsoleHintBar(items: hints, palette: palette, size: compact ? 13 : 15, compact: compact, send: send)
+                .padding(.leading, -reach.leading)
+                .padding(.trailing, -reach.trailing)
         }
+        .padding(.bottom, -reach.bottom)
         .background(palette.background.ignoresSafeArea())
         .statusBarHidden(true)
     }
@@ -814,7 +864,7 @@ struct ConsoleFocusList: View {
                         .id(row.id)
                     }
                 }
-                .padding(.horizontal, narrow ? 10 : 14)
+                .padding(.horizontal, 10)
                 .padding(.top, 10)
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
@@ -858,16 +908,16 @@ struct ConsoleRail: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 4) {
+                VStack(spacing: 3) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         railRow(item, selected: index == selection)
                             .onTapGesture { onSelect(index) }
-                            .padding(.bottom, index == items.count - 1 ? 14 : 0)
+                            .padding(.bottom, index == items.count - 1 ? 8 : 0)
                             .id(item.id)
                     }
                 }
-                .padding(.top, 8)
-                .padding(.horizontal, compact ? 7 : 10)
+                .padding(.top, 6)
+                .padding(.horizontal, 7)
             }
             .scrollBounceBehavior(.basedOnSize)
             .onChange(of: selection) { _, index in
@@ -890,9 +940,10 @@ struct ConsoleRail: View {
                     .font(.system(size: 14, weight: selected ? .semibold : .medium, design: .rounded))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(selected ? palette.title : palette.ink)
         .padding(.horizontal, compact ? 6 : 8)
         .frame(height: 44)

@@ -281,7 +281,8 @@ struct ConsoleSettingsView: View {
     private func pageContent(rows: [ConsoleRow], focus focusIndex: Int) -> some View {
         GeometryReader { geo in
             let compact = geo.size.width < 620
-            let railWidth: CGFloat = compact ? 60 : min(max(geo.size.width * 0.24, 176), 250)
+            // Wide enough on an iPhone that no section name has to shrink.
+            let railWidth: CGFloat = compact ? 60 : min(max(geo.size.width * 0.28, 176), 250)
             if controllersOnly {
                 // One category: a centred list reads better than a full-width one on wide screens.
                 contentPane(rows: rows, focus: focusIndex, narrow: geo.size.width < 385,
@@ -317,7 +318,7 @@ struct ConsoleSettingsView: View {
 
     /// Above a game's sections: its cover and how much of it differs from the normal settings.
     private func gameCard(_ game: GameInfo, compact: Bool) -> some View {
-        let side: CGFloat = compact ? 40 : 46
+        let side: CGFloat = 40
         let changed = categories.flatMap { rows(for: $0) }.filter(\.isChanged).count
         return HStack(spacing: 9) {
             Group {
@@ -339,8 +340,7 @@ struct ConsoleSettingsView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.top, 9)
-        .padding(.bottom, 3)
+        .padding(.top, 8)
         .accessibilityElement(children: .combine)
     }
 

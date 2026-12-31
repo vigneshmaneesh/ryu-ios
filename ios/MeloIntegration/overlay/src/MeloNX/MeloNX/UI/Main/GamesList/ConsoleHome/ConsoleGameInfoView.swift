@@ -14,6 +14,7 @@ struct ConsoleGameInfoView: View {
     @State private var focus = 0
     @State private var sizeLabel = "—"
     @State private var shaders: ShaderStorage?
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var speed: SpeedReport?
     @State private var notice: String?
     @State private var noticeID = 0
@@ -111,8 +112,9 @@ struct ConsoleGameInfoView: View {
                         details
                     }
                 }
-                .padding(.horizontal, wide ? 28 : 16)
-                .padding(.vertical, 12)
+                // In line with the title bar, which is compact on an iPhone held sideways.
+                .padding(.horizontal, wide && verticalSizeClass != .compact ? 28 : 16)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -203,7 +205,7 @@ struct ConsoleGameInfoView: View {
                     ForEach(Array(facts.enumerated()), id: \.element.id) { index, row in
                         let position = actions.count + index
                         ConsoleRowCard(row: row, focused: focus == position, cursorSpace: cursor,
-                                       palette: palette, height: 46) {
+                                       palette: palette, height: 44, dense: true) {
                             focus = position
                             if row.id == "titleID" { copyID() }
                         }
