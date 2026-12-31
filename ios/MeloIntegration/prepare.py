@@ -745,10 +745,6 @@ struct IPv4NetworkInterface: Hashable {''')
          '            LocalNetworkAccess.request(address: settings.multiplayerLanInterfaceAddress,\n'
          '                                       subnetMask: settings.multiplayerLanInterfaceSubnetMask)\n'
          '        }\n')
-    # A new per-game settings file keeps the global LAN play choices instead of turning them off.
-    edit(swift + 'UI/Main/Settings/PerGameSettings.swift',
-         '            get: { ryujinxController.perSettings[titleId] ?? .init(inputPath: "") },',
-         '            get: { ryujinxController.perSettings[titleId] ?? .perGameDefaults(from: ryujinxController.settings) },')
 
 
 def verify_libhac_package():
@@ -821,15 +817,16 @@ def prepare(offline=False):
     apply_mod_switches(swift)
     apply_launch_game_match(swift)
     apply_session_data(swift)
+    apply_game_settings(swift)
+    remove_memorial(swift)
     apply_ldn_unicast_discovery(swift)
     # The host menu is revealed only by a narrow top-edge strip above gameplay.
     # Replace the old hide switch, including existing saved values.
-    for settings_view in ('UI/Main/Settings/SettingsView.swift', 'UI/Main/Settings/PerGameSettings.swift'):
-        edit(swift + settings_view,
-             '''                NativeToggleRow("Menu Button (in-game)", icon: "arrow.left.circle",
+    edit(swift + 'UI/Main/Settings/SettingsView.swift',
+         '''                NativeToggleRow("Menu Button (in-game)", icon: "arrow.left.circle",
                                 isOn: nativeSettingsManager.showScreenShotButton(true).projectedValue,
                                 info: "Shows an in-game menu button to exit, lock orientation (iPhone only), change aspect ratio, or change controllers.")''',
-             '                LabeledContent("Menu Button (in-game)", value: "Tap top edge (6 seconds)")')
+         '                LabeledContent("Menu Button (in-game)", value: "Tap top edge (6 seconds)")')
     path = DEST / (swift + 'Core/RyujinxController.swift')
     source = path.read_text(encoding='utf-8-sig')
     # Retain MeloNX's memory-capability gates. The final sideloader must grant
@@ -1125,40 +1122,36 @@ def apply_upscale_presets(swift):
         upscalePreset = savedUpscalePreset.flatMap(UpscalePreset.init(rawValue:)) ?? .manual
         let decodedMetalFxFactor''')
 
-    for name in ('SettingsView.swift', 'PerGameSettings.swift'):
-        path_name = swift + 'UI/Main/Settings/' + name
-        edit(path_name, 'let val = Float(base) * config.wrappedValue.resScale',
-             'let val = Float(base) * config.wrappedValue.effectiveRenderScale')
-        edit(path_name, '''                if nativeSettingsManager.allowCustomResValue.value {
+    path_name = swift + 'UI/Main/Settings/SettingsView.swift'
+    edit(path_name, 'let val = Float(base) * config.wrappedValue.resScale',
+         'let val = Float(base) * config.wrappedValue.effectiveRenderScale')
+    edit(path_name, '''                if nativeSettingsManager.allowCustomResValue.value {
                     let formatter''',
-             '''                if config.wrappedValue.usesUpscalePreset {
+         '''                if config.wrappedValue.usesUpscalePreset {
                     let scale = config.wrappedValue.effectiveRenderScale
                     LabeledContent("Render Resolution", value: "≈\\(currentResolution) · \\(String(format: "%.2f", scale))x")
                 } else if nativeSettingsManager.allowCustomResValue.value {
                     let formatter''')
-        edit(path_name, 'if nativeSettingsManager.allowCustomResValue.value {\n                    Text("Custom scale mode enabled via long-press.")',
-             'if !config.wrappedValue.usesUpscalePreset && nativeSettingsManager.allowCustomResValue.value {\n                    Text("Custom scale mode enabled via long-press.")')
-        edit(path_name,
-             '                if config.wrappedValue.scalingFilter == .fsr {',
-             '''                if config.wrappedValue.scalingFilter == .fsr || config.wrappedValue.scalingFilter == .metalFx {
+    edit(path_name, 'if nativeSettingsManager.allowCustomResValue.value {\n                    Text("Custom scale mode enabled via long-press.")',
+         'if !config.wrappedValue.usesUpscalePreset && nativeSettingsManager.allowCustomResValue.value {\n                    Text("Custom scale mode enabled via long-press.")')
+    edit(path_name,
+         '                if config.wrappedValue.scalingFilter == .fsr {',
+         '''                if config.wrappedValue.scalingFilter == .fsr || config.wrappedValue.scalingFilter == .metalFx {
                     UpscalePresetControl(preset: config.upscalePreset)
                 }
 
                 if config.wrappedValue.scalingFilter == .fsr && config.wrappedValue.upscalePreset != .native {''')
-        path = DEST / path_name
-        source = path.read_text(encoding='utf-8-sig')
-        start = source.index('                    let outputScaleBinding = Binding<Float>(')
-        end = source.index('\n                }', start)
-        backend_control = ('MetalFxBackendControl()' if name == 'SettingsView.swift' else
-                           'Text("MetalFX backend is set in global Graphics settings.")\n'
-                           '                            .font(.caption).foregroundStyle(.secondary)')
-        source = source[:start] + '''                    if config.wrappedValue.upscalePreset == .manual {
+    path = DEST / path_name
+    source = path.read_text(encoding='utf-8-sig')
+    start = source.index('                    let outputScaleBinding = Binding<Float>(')
+    end = source.index('\n                }', start)
+    source = source[:start] + '''                    if config.wrappedValue.upscalePreset == .manual {
                         MetalFxScaleControl(value: config.metalFxUpscaleFactor)
                     }
                     if config.wrappedValue.upscalePreset != .native {
-                        ''' + backend_control + '''
+                        MetalFxBackendControl()
                     }''' + source[end:]
-        path.write_text(source, encoding='utf-8', newline='\n')
+    path.write_text(source, encoding='utf-8', newline='\n')
     edit(swift + 'Core/Models/Options/NativeModels.swift',
          'case .metalFx: return String(localized: "MetalFX")',
          'case .metalFx: return String(localized: "MetalFX Spatial")')
@@ -1516,10 +1509,9 @@ def apply_switch_vsync_frame_limit(swift):
          '        customVSyncInterval        = try c.decodeIfPresent(Int32.self,  forKey: .customVSyncInterval)      ?? 120\n        limitSwitchVSyncTo60        = try c.decodeIfPresent(Bool.self, forKey: .limitSwitchVSyncTo60) ?? false')
     edit(model + 'NativeOptions.h', '    char*  InputPath;\n} OptionsNative;',
          '    char*  InputPath;\n    bool   LimitSwitchVSyncTo60;\n} OptionsNative;')
-    for view in ('SettingsView.swift', 'PerGameSettings.swift'):
-        edit(swift + 'UI/Main/Settings/' + view,
-             '                if config.wrappedValue.vSyncMode == .custom {',
-             '''                if config.wrappedValue.vSyncMode == .switchMode {
+    edit(swift + 'UI/Main/Settings/SettingsView.swift',
+         '                if config.wrappedValue.vSyncMode == .custom {',
+         '''                if config.wrappedValue.vSyncMode == .switchMode {
                     NativeToggleRow("Limit to 60 FPS", icon: "speedometer",
                                     isOn: config.limitSwitchVSyncTo60,
                                     info: "Prevents catch-up bursts while using Switch VSync. Relaunch the game to apply.")
@@ -2465,6 +2457,122 @@ def apply_session_data(swift):
             if newValue, isRunning.isRunning() { SessionData.save() }
 ''')
     edit(controller, '        MetalFxBridge.beginSession()\n', '        MetalFxBridge.beginSession()\n        SessionData.begin()\n')
+
+def apply_game_settings(swift):
+    '''A game's own settings hold only what makes sense for one game (GameOptions.swift); everything else
+    follows the normal settings. The pages are ConsoleSettingsView.swift and PerGameSettings.swift.'''
+    edit(swift + 'Core/Models/Options/Options.swift', '    // Value\n    var inputPath: String\n',
+         '''    /// Only in a game's own settings: the ones changed for that game. See GameOptions.swift.
+    var gameOverrides: [String]?
+
+    // Value
+    var inputPath: String
+''')
+    codec = swift + 'Core/Models/Options/Options+Codable.swift'
+    edit(codec, '        case expandRAM, ignoreMissingServices\n', '        case expandRAM, ignoreMissingServices, gameOverrides\n')
+    edit(codec, '        try c.encodeIfPresent(graphicsShadersDumpPath, forKey: .graphicsShadersDumpPath)\n',
+         '''        try c.encodeIfPresent(graphicsShadersDumpPath, forKey: .graphicsShadersDumpPath)
+        try c.encodeIfPresent(gameOverrides, forKey: .gameOverrides)
+''')
+    edit(codec, '        graphicsShadersDumpPath = try c.decodeIfPresent(String.self, forKey: .graphicsShadersDumpPath)\n',
+         '''        graphicsShadersDumpPath = try c.decodeIfPresent(String.self, forKey: .graphicsShadersDumpPath)
+        gameOverrides = try c.decodeIfPresent([String].self, forKey: .gameOverrides)
+''')
+    controller = swift + 'Core/RyujinxController.swift'
+    edit(controller, '''    func loadPerGameConfig(_ titleId: String) {
+        let url''', '''    func loadPerGameConfig(_ titleId: String) {
+        loadConfig()
+        GameOptions.removeOldAppSwitches(titleId: titleId)
+        let url''')
+    edit(controller, '''        if NativeSettingsManager.exists(game.titleId) {
+            NativeSettingsManager.setShared(game.titleId, pullOriginal: true)
+        }
+''', '''        // The app's own switches are the same for every game.
+        GameOptions.removeOldAppSwitches(titleId: game.titleId)
+''')
+    edit(controller, '            perSettings[titleId] = try Options.loadFromJSON(at: url)\n',
+         '            perSettings[titleId] = try GameOptions.effective(saved: Options.loadFromJSON(at: url), normal: settings)\n')
+    edit(controller, '        guard let gameSettings = perSettings[titleId] else { return }\n',
+         '''        guard var gameSettings = perSettings[titleId] else { return }
+        gameSettings.gameOverrides = GameOptions.names(in: gameSettings, normal: settings)
+''')
+    edit(controller, '    @discardableResult\n    func removePerGameConfig(', '''    /// The settings a game has of its own, by name; empty when it follows the normal ones in everything.
+    func gameChanges(_ titleId: String) -> [String] {
+        perSettings[titleId].map { GameOptions.names(in: $0, normal: settings) } ?? []
+    }
+
+    /// A game's settings page changed something.
+    func editGameSettings(_ titleId: String, to options: Options) {
+        perSettings[titleId] = GameOptions.edited(from: perSettings[titleId] ?? settings, to: options, normal: settings)
+        schedulePerGameConfigSave(titleId)
+    }
+
+    /// Leaving a game's settings page: a game with no settings of its own needs no file.
+    func finishPerGameEditing(_ titleId: String) {
+        guard perSettings[titleId] != nil else { return }
+        if gameChanges(titleId).isEmpty {
+            removePerGameConfig(titleId)
+        } else {
+            savePerGameConfig(titleId)
+        }
+    }
+
+    @discardableResult
+    func removePerGameConfig(''')
+    sheet = swift + 'UI/Main/GamesList/Elements/GameInfoSheet.swift'
+    edit(sheet, '    @State var time: String? = nil\n', '    @State var time: String? = nil\n    @State private var shaders: ShaderStorage?\n')
+    edit(sheet, '''                    HStack {
+                        Text("**File Type**")''', '''                    HStack {
+                        Text("**Shaders**")
+                        Spacer()
+                        Text(shaders?.summary ?? "\u2014")
+                            .foregroundColor(Color.secondary)
+                    }
+                    
+                    HStack {
+                        Text("**File Type**")''')
+    edit(sheet, '            .navigationTitle(game.titleName)\n',
+         '            .navigationTitle(game.titleName)\n            .task { shaders = await ShaderStorage.load(titleId: game.titleId) }\n')
+
+
+def remove_memorial(swift):
+    '''The owner asked for no memorial text. A saved "lily" theme falls back to Default in ThemeManager.'''
+    settings = DEST / (swift + 'UI/Main/Settings/SettingsView.swift')
+    source = settings.read_text(encoding='utf-8-sig')
+    line = source.index('''                    Text("In memoriam of 'Lily'")''')
+    start = source.rindex('            \n            Section {\n', 0, line)
+    end = source.index('\n            }\n', line) + len('\n            }\n')
+    settings.write_text(source[:start] + source[end:], encoding='utf-8', newline='\n')
+    strings = swift + 'Assets/Localizable.xcstrings'
+    edit(strings, '''    "In memoriam of 'Lily'" : {
+      "comment" : "A text label that reads \\"In memoriam of 'Lily'\\".",
+      "isCommentAutoGenerated" : true
+    },
+''', '')
+    theme = swift + 'Common/Themes/AppTheme.swift'
+    edit(theme, '    case lily            = "In Remembrance of Lily"\n', '')
+    edit(theme, '''        case .lily:
+            LinearGradient(
+                colors: [Color(hex: "#0D0A1F"), Color(hex: "#1A0E3D"), Color(hex: "#120D35")],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+''', '')
+    edit(theme, '''        case .lily:
+            return .average(hexes: ["#0D0A1F", "#1A0E3D", "#120D35"])
+''', '')
+    edit(theme, '        .lily,\n', '')
+    edit(theme, '''    static let lily = AppTheme(
+        id: "lily",
+        name: "Always Remembered",
+        accentColorHex: "#9B5EFF",
+        accentSecondaryHex: "#BF92FF",
+        backgroundStyle: .lily,
+        isDark: true
+    )
+    
+''', '')
+
 
 def apply_launch_game_match(swift):
     '''Upstream compared the game's name with title IDs, which always "found" an arbitrary game.'''

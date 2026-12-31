@@ -618,6 +618,26 @@ index 0000000000000000000000000000000000000000..0eff9a2ceef9c353d9b23c2f12fe7fd7
 +        private static partial int pthread_set_qos_class_self_np(uint qosClass, int relativePriority);
 +    }
 +}
+diff --git a/src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitioned.cs b/src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitioned.cs
+index 939fc3d743af7e6319b232db45fdbb3d17b00f5e..770623b0fdeec2640ef7dab6c0492d6cf5f7d258 100644
+--- a/src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitioned.cs
++++ b/src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitioned.cs
+@@ -79,6 +79,15 @@ namespace Ryujinx.Cpu.Jit.HostTracked
+ 
+                     (ulong clampedVa, ulong clampedEndVa) = ClampRange(partition, va, endVa);
+ 
++                    if (clampedVa == partition.Address &&
++                        partitionIndex > 0 &&
++                        _partitions[partitionIndex - 1].EndAddress == partition.Address)
++                    {
++                        // The previous partition shows our first page at its end. Remove that view first:
++                        // unmapping the page can free the memory behind it.
++                        _partitions[partitionIndex - 1].InsertBridgeAtEnd(null, _useProtectionMirrors);
++                    }
++
+                     partition.Unmap(clampedVa, clampedEndVa - clampedVa);
+ 
+                     va += clampedEndVa - clampedVa;
 diff --git a/src/Ryujinx.Cpu/LightningJit/Translator.cs b/src/Ryujinx.Cpu/LightningJit/Translator.cs
 index f32d47d6e1f4813afd7af0e75c97033588f63d26..063f2e1afb163455de1858a60213c273dfadc68b 100644
 --- a/src/Ryujinx.Cpu/LightningJit/Translator.cs

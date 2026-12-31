@@ -49,15 +49,3 @@ enum LocalNetworkAccess {
         }
     }
 }
-
-extension Options {
-    /// A new per-game settings file starts from the defaults, but keeps the global LAN play
-    /// choices: a game whose settings were changed for another reason must not silently lose
-    /// ldn_mitm or Guest Internet Access. The network interface stays "0" (use the global one).
-    static func perGameDefaults(from global: Options) -> Options {
-        var options = Options(inputPath: "")
-        options.ldnMitm = global.ldnMitm
-        options.enableInternetAccess = global.enableInternetAccess
-        return options
-    }
-}

@@ -13,6 +13,7 @@ struct ConsoleGameInfoView: View {
     @Namespace private var cursor
     @State private var focus = 0
     @State private var sizeLabel = "—"
+    @State private var shaders: ShaderStorage?
     @State private var speed: SpeedReport?
     @State private var notice: String?
     @State private var noticeID = 0
@@ -59,6 +60,7 @@ struct ConsoleGameInfoView: View {
             .info("version", "Version", value: game.version),
             .info("titleID", "Title ID", value: game.titleId),
             .info("size", "Size", value: sizeLabel),
+            .info("shaders", "Shaders", value: shaders?.summary ?? "—"),
             .info("format", "Format", value: ConsoleRowItem.game(game).badge ?? "—")
         ]
         // Play activity, only once the game has been played.
@@ -143,6 +145,7 @@ struct ConsoleGameInfoView: View {
                 sizeLabel = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
             }
         }
+        .task(id: game.titleId) { shaders = await ShaderStorage.load(titleId: game.titleId) }
     }
 
     private var hints: [ConsoleHintItem] {

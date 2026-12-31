@@ -1135,9 +1135,16 @@ struct ConsoleMetrics {
 }
 
 struct ConsolePalette {
+    /// A game's own settings use another accent, so they are not mistaken for the normal ones.
+    static func game(_ scheme: ColorScheme) -> ConsolePalette {
+        var palette = ConsolePalette(scheme)
+        palette.title = scheme == .dark ? Color(red: 1.0, green: 0.62, blue: 0.30) : Color(red: 0.76, green: 0.33, blue: 0.04)
+        return palette
+    }
+
     let background: Color
     let ink: Color
-    let title: Color
+    private(set) var title: Color
     let dock: Color
     let button: Color
     let tilePlaceholder: Color

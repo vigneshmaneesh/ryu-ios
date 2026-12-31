@@ -53,6 +53,18 @@ struct ModAndShortcutChecks {
         precondition(speed.heatText == "Hot for 4 min")
         precondition(SpeedReport.load(documents: documents, titleId: "0100000000000000") == nil)
         print("PASS speed report is read and described.")
+
+        // Shader storage: 3 shaders are a 32-byte header and 3 x 8 bytes; saved game code is not counted.
+        precondition(ShaderStorage.load(documents: documents, titleId: "0100ABCDEF000000") == ShaderStorage())
+        for (path, size) in [("shader/shared.toc", 56), ("shader/shared.data", 1000), ("vulkan/pipeline.vkpc", 500), ("cpu/0/code", 9000)] {
+            let file = gameFolder + "/cache/" + path
+            try files.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try Data(count: size).write(to: URL(fileURLWithPath: file))
+        }
+        let shaders = ShaderStorage.load(documents: documents, titleId: "0100ABCDEF000000")
+        precondition(shaders == ShaderStorage(bytes: 1556, count: 3))
+        precondition(shaders.summary.hasSuffix(" \u{00B7} 3 shaders") && ShaderStorage().summary == "None")
+        print("PASS shader storage: none, size and number of shaders.")
         print("PASS Mod Manager switches: plain, nested, bare and single-file mods; both folder spellings; off and on again.")
     }
 }

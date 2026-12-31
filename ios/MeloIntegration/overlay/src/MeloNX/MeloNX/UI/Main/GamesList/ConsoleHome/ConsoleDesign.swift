@@ -382,6 +382,8 @@ struct ConsoleRow: Identifiable {
     /// Longer explanation shown under the list while the cursor is on the row.
     var detail: String? = nil
     var isEnabled: Bool = true
+    /// On a game's settings page: this game does not follow the normal setting.
+    var isChanged = false
     let kind: Kind
 
     var isFocusable: Bool {
@@ -622,6 +624,11 @@ struct ConsoleRowCard: View {
                     .font(.system(size: dense ? 14 : 17, weight: .medium, design: .rounded))
                     .foregroundStyle(titleColor)
                     .lineLimit(2)
+                if row.isChanged {
+                    Text("Set for this game")
+                        .font(.system(size: dense ? 11 : 13, weight: .semibold))
+                        .foregroundStyle(palette.title)
+                }
                 if stackValue { trailing }
                 if let slider = sliderValue {
                     ConsoleSliderTrack(value: slider.binding, range: slider.range, step: slider.step, palette: palette)

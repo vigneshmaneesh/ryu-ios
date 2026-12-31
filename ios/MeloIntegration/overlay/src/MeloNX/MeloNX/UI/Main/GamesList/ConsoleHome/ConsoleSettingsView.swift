@@ -3,8 +3,11 @@
 //  MeloNX
 //
 //  Ryu integration: console-style System Settings. While Console Home is on this page replaces the
-//  touch-only SettingsView (global scope) and PerGameSettingsView (game scope); both originals stay
-//  untouched as the fallback for the classic layout.
+//  touch-only SettingsView (global scope) and PerGameSettingsView (game scope), which remain for the
+//  classic layout.
+//
+//  A game's page has its own sections and accent colour, and only settings that make sense for one
+//  game (GameOptions.swift). Rows with a value of the game's own say so, and + resets them.
 //
 //  Layout: title bar, a category rail on the left, the selected category's rows on the right, a
 //  description strip for the focused row and a context-sensitive button-hint bar.
@@ -36,7 +39,9 @@ enum ConsoleSettingsScope: Equatable {
 // MARK: - Categories
 
 private enum ConsoleSettingsCategory: String, CaseIterable, Identifiable {
-    case graphics, overlay, controllers, interface, network, data, system, advanced, about, manage
+    case graphics, overlay, controllers, interface, network, data, system, advanced, about
+    // A game's own settings.
+    case gamePicture, gameSpeed, gameRegion, gameFixes, gameStorage
 
     var id: String { rawValue }
 
@@ -51,7 +56,11 @@ private enum ConsoleSettingsCategory: String, CaseIterable, Identifiable {
         case .system: return "System"
         case .advanced: return "Advanced"
         case .about: return "About"
-        case .manage: return "Manage"
+        case .gamePicture: return "Picture"
+        case .gameSpeed: return "Speed"
+        case .gameRegion: return "Language & Online"
+        case .gameFixes: return "Fixes"
+        case .gameStorage: return "Shaders & Reset"
         }
     }
 
@@ -66,22 +75,11 @@ private enum ConsoleSettingsCategory: String, CaseIterable, Identifiable {
         case .system: return "gearshape.fill"
         case .advanced: return "terminal.fill"
         case .about: return "info.circle.fill"
-        case .manage: return "arrow.counterclockwise.circle.fill"
-        }
-    }
-
-    var summary: String {
-        switch self {
-        case .graphics: return "Resolution, filtering, upscaling and display options."
-        case .overlay: return "Framerate, frame time, memory and battery readouts shown while a game runs."
-        case .controllers: return "Player assignments, controller mapping and the on-screen controller."
-        case .interface: return "Appearance, home screen, library and app behaviour."
-        case .network: return "Network interface, guest internet access and local wireless."
-        case .data: return "External game folders and the shader cache."
-        case .system: return "Language, region, CPU memory mode, JIT and updates."
-        case .advanced: return "Logging, compatibility and memory options. Leave these alone if unsure."
-        case .about: return "JIT status, version, device and memory information, and credits."
-        case .manage: return "Custom settings saved for this game."
+        case .gamePicture: return "photo.fill"
+        case .gameSpeed: return "hare.fill"
+        case .gameRegion: return "globe"
+        case .gameFixes: return "wrench.and.screwdriver.fill"
+        case .gameStorage: return "internaldrive.fill"
         }
     }
 
@@ -90,7 +88,7 @@ private enum ConsoleSettingsCategory: String, CaseIterable, Identifiable {
     ]
 
     static let gameOrder: [ConsoleSettingsCategory] = [
-        .graphics, .overlay, .interface, .network, .system, .advanced, .manage,
+        .gamePicture, .gameSpeed, .gameRegion, .gameFixes, .gameStorage,
     ]
 }
 
@@ -146,6 +144,9 @@ struct ConsoleSettingsView: View {
     @State private var sheet: ConsoleSettingsSheet?
     @State private var showingLayoutEditor = false
     @State private var importing = false
+    /// By title ID; loaded when a section that shows it opens.
+    @State private var shaderStorage: [String: ShaderStorage] = [:]
+    @State private var shaderRefresh = 0
     @State private var bumpCounter = 0
     @State private var adjustCounter = 0
     /// appear() runs again when a full-screen cover (the layout editor) closes; keep the cursor then.
@@ -168,7 +169,7 @@ struct ConsoleSettingsView: View {
 
     // MARK: Derived state
 
-    private var palette: ConsolePalette { ConsolePalette(colorScheme) }
+    private var palette: ConsolePalette { isGlobal ? ConsolePalette(colorScheme) : .game(colorScheme) }
 
     private var cursorAnimation: Animation { ConsoleMotion.cursor(reduceMotion: reduceMotion) }
 
@@ -199,7 +200,7 @@ struct ConsoleSettingsView: View {
     private var pageSymbol: String {
         controllersOnly ? "gamecontroller.fill" : (isGlobal ? "gearshape.fill" : "slider.horizontal.3")
     }
-    private var pageTrailing: String? { isGlobal ? nil : "Game Settings" }
+    private var pageTrailing: String? { isGlobal ? nil : "Only for This Game" }
 
     /// Same as SettingsView.config / PerGameSettingsView.config.
     private var config: Binding<Options> {
@@ -215,10 +216,9 @@ struct ConsoleSettingsView: View {
         case .game(let game):
             let titleId = game.titleId
             return Binding<Options>(
-                get: { ryujinxController.perSettings[titleId] ?? .perGameDefaults(from: ryujinxController.settings) },
+                get: { ryujinxController.perSettings[titleId] ?? ryujinxController.settings },
                 set: {
-                    ryujinxController.perSettings[titleId] = $0
-                    ryujinxController.schedulePerGameConfigSave(titleId)
+                    ryujinxController.editGameSettings(titleId, to: $0)
                 }
             )
         }
@@ -271,6 +271,7 @@ struct ConsoleSettingsView: View {
         }) {
             ControllerView(controller: VirtualControllerManager.shared, isEditing: true, gameId: nil)
         }
+        .task(id: "\(activeCategory.rawValue)|\(shaderRefresh)") { await loadShaderStorage() }
         .onAppear { appear() }
         .onDisappear { disappear() }
     }
@@ -305,10 +306,42 @@ struct ConsoleSettingsView: View {
         let order = categories
         let items: [ConsoleRailItem] = order.map { ConsoleRailItem(id: $0.id, title: $0.title, symbol: $0.symbol) }
         let selection = order.firstIndex(of: activeCategory) ?? 0
-        return ConsoleRail(items: items, selection: selection, showsRing: zone == .rail, cursorSpace: cursorSpace,
-                           palette: palette, compact: compact) { index in
-            tapRail(index)
+        return VStack(spacing: 0) {
+            if let game { gameCard(game, compact: compact) }
+            ConsoleRail(items: items, selection: selection, showsRing: zone == .rail, cursorSpace: cursorSpace,
+                        palette: palette, compact: compact) { index in
+                tapRail(index)
+            }
         }
+    }
+
+    /// Above a game's sections: its cover and how much of it differs from the normal settings.
+    private func gameCard(_ game: GameInfo, compact: Bool) -> some View {
+        let side: CGFloat = compact ? 40 : 46
+        let changed = categories.flatMap { rows(for: $0) }.filter(\.isChanged).count
+        return HStack(spacing: 9) {
+            Group {
+                if let image = ConsoleIconCache.image(for: game) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "gamecontroller.fill").foregroundStyle(palette.title)
+                }
+            }
+            .frame(width: side, height: side)
+            .background(palette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            if !compact {
+                Text(changed == 0 ? "Follows your normal settings" : "\(changed) set for this game")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(changed == 0 ? palette.secondaryInk : palette.title)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 9)
+        .padding(.bottom, 3)
+        .accessibilityElement(children: .combine)
     }
 
     private func contentPane(rows: [ConsoleRow], focus focusIndex: Int, narrow: Bool, short: Bool) -> some View {
@@ -331,6 +364,9 @@ struct ConsoleSettingsView: View {
         let row = rows[focusIndex]
         if row.isAdjustable {
             items.append(.adjust("Adjust"))
+        }
+        if row.isChanged {
+            items.append(.options("Reset"))
         }
         if let title = activateTitle(for: row) {
             items.append(.ok(title))
@@ -487,8 +523,18 @@ struct ConsoleSettingsView: View {
             ConsoleSounds.play(.back)
             if controllersOnly { onClose() } else { withAnimation(cursorAnimation) { zone = .rail } }
         case .options:
-            showDetail(row)
+            if row.isChanged { resetToNormal(row) } else { showDetail(row) }
         }
+    }
+
+    /// The game follows the normal setting again.
+    private func resetToNormal(_ row: ConsoleRow) {
+        guard let name = Self.gameOptionNames[row.id] else { return }
+        var options = config.wrappedValue
+        GameOptions.reset(name, in: &options, to: ryujinxController.settings)
+        config.wrappedValue = options
+        ConsoleSounds.play(.select)
+        adjustCounter += 1
     }
 
     private func stepFocus(from index: Int, by direction: Int, rows: [ConsoleRow]) {
@@ -622,8 +668,23 @@ struct ConsoleSettingsView: View {
         case .global:
             ryujinxController.saveConfig()
         case .game(let game):
-            ryujinxController.savePerGameConfig(game.titleId)
+            ryujinxController.finishPerGameEditing(game.titleId)
         }
+    }
+
+    private func loadShaderStorage() async {
+        let titleIds: Set<String>
+        switch activeCategory {
+        case .data: titleIds = Set(ryujinxController.games.map(\.titleId))
+        case .gameStorage: titleIds = Set([game?.titleId].compactMap { $0 })
+        default: return
+        }
+        var loaded: [String: ShaderStorage] = [:]
+        for titleId in titleIds {
+            loaded[titleId] = await ShaderStorage.load(titleId: titleId)
+            if Task.isCancelled { return }
+        }
+        shaderStorage = loaded
     }
 
     private func resolveConfiguredNetworkInterface() {
@@ -646,8 +707,131 @@ struct ConsoleSettingsView: View {
         case .system: return systemRows()
         case .advanced: return advancedRows()
         case .about: return aboutRows()
-        case .manage: return manageRows()
+        case .gamePicture: return marked(gamePictureRows())
+        case .gameSpeed: return marked(gameSpeedRows())
+        case .gameRegion: return marked(gameRegionRows())
+        case .gameFixes: return marked(gameFixRows())
+        case .gameStorage: return gameStorageRows()
         }
+    }
+
+    // MARK: A game's own settings
+
+    /// Which of the game's options each row sets.
+    private static let gameOptionNames: [String: String] = [
+        "graphics.resolution.scale": "resScale",
+        "graphics.filter": "scalingFilter",
+        "graphics.upscale": "upscalePreset",
+        "graphics.sharpness": "scalingFilterLevel",
+        "graphics.metalfx.scale": "metalFxUpscaleFactor",
+        "graphics.antialiasing": "antiAliasing",
+        "graphics.anisotropy": "maxAnisotropy",
+        "graphics.aspect": "aspectRatio",
+        "graphics.docked": "disableDockedMode",
+        "graphics.vsync": "vSyncMode",
+        "graphics.vsync.limit60": "limitSwitchVSyncTo60",
+        "graphics.vsync.custom": "customVSyncInterval",
+        "graphics.asyncshaders": "enableAsyncShaderCompilation",
+        "graphics.macrohle": "disableMacroHLE",
+        "system.memorymanager": "memoryManagerMode",
+        "graphics.memorybudget": "enableHostMemoryBudgetTracking",
+        "graphics.recompression": "enableTextureRecompression",
+        "advanced.missingservices": "ignoreMissingServices",
+        "advanced.expandram": "expandRAM",
+        "system.language": "systemLanguage",
+        "system.region": "systemRegion",
+        "network.internet": "enableInternetAccess",
+        "network.ldnmitm": "ldnMitm",
+    ]
+
+    private func marked(_ rows: [ConsoleRow]) -> [ConsoleRow] {
+        guard let game else { return rows }
+        let changes = Set(ryujinxController.gameChanges(game.titleId))
+        return rows.map { row in
+            var row = row
+            if let name = Self.gameOptionNames[row.id] { row.isChanged = changes.contains(name) }
+            return row
+        }
+    }
+
+    private func gamePictureRows() -> [ConsoleRow] {
+        let present = panelPresenter
+        let options = config.wrappedValue
+        var rows = resolutionRows(options)
+        rows.append(dockedRow())
+        rows.append(contentsOf: scalingRows(options, present: present))
+        rows.append(.header("game.detail.header", "Detail & Shape"))
+        rows.append(anisotropyRow())
+        rows.append(aspectRow(present: present))
+        return rows
+    }
+
+    private func gameSpeedRows() -> [ConsoleRow] {
+        var rows: [ConsoleRow] = [.header("game.framerate.header", "Frame Rate")]
+        rows.append(contentsOf: vSyncRows(config.wrappedValue, present: panelPresenter))
+        rows.append(.header("game.smoothness.header", "Smoother, but May Cause Glitches"))
+        rows.append(asyncShaderRow())
+        rows.append(macroRow())
+        return rows
+    }
+
+    private func gameRegionRows() -> [ConsoleRow] {
+        var rows = languageRows(present: panelPresenter)
+        rows.append(.header("network.header", "Playing with Others"))
+        rows.append(contentsOf: lanRows())
+        return rows
+    }
+
+    private func gameFixRows() -> [ConsoleRow] {
+        [
+            .header("game.fixes.header", "Try These if the Game Has Problems"),
+            memoryManagerRow(present: panelPresenter),
+            memoryBudgetRow(),
+            recompressionRow(),
+            missingServicesRow(),
+            .header("game.mods.header", "For Large Mods"),
+            expandRAMRow(),
+        ]
+    }
+
+    private func gameStorageRows() -> [ConsoleRow] {
+        guard let game else { return [] }
+        let shaders = shaderStorage[game.titleId]
+        let isOff = ryujinxController.settings.disableShaderCache
+        var rows: [ConsoleRow] = [.header("game.shaders.header", "Shaders")]
+        rows.append(.info("game.shaders.size", "Space Used", value: shaders?.sizeText ?? "\u{2014}", symbol: "internaldrive",
+                          detail: "Shaders are effects the game prepared earlier. Keeping them makes the next start smoother."))
+        rows.append(.info("game.shaders.count", "Saved Shaders", value: shaders.map { $0.count.formatted() } ?? "\u{2014}",
+                          symbol: "sparkles",
+                          detail: isOff ? "Shader Cache is off in Settings > Graphics, so new shaders are not kept."
+                                        : "Grows as you see new places and effects in the game."))
+        rows.append(.button("game.shaders.clear", "Clear Shaders", symbol: "trash", destructive: true,
+                            detail: "Deletes this game's saved shaders and prepared code. They are rebuilt as you play.",
+                            enabled: (shaders?.bytes ?? 0) > 0) {
+            confirmClearShaders(titleId: game.titleId, name: game.titleName) { ryujinxController.clearShaderCache(game) }
+        })
+
+        rows.append(.header("game.reset.header", "Reset"))
+        rows.append(.button("game.reset", "Use Normal Settings", symbol: "arrow.counterclockwise", destructive: true,
+                            detail: "Removes everything you changed for this game only.",
+                            enabled: ryujinxController.hasPerGameConfig(game.titleId)) {
+            confirmRemoveGameSettings(game)
+        })
+        return rows
+    }
+
+    private func confirmClearShaders(titleId: String, name: String, clear: @escaping () -> Void) {
+        let actions: [ConsoleAction] = [
+            ConsoleAction("Cancel", "xmark") { ConsoleSounds.play(.close) },
+            ConsoleAction("Clear Shaders", "trash.fill", destructive: true) {
+                clear()
+                shaderRefresh += 1
+            },
+        ]
+        let size = shaderStorage[titleId]?.sizeText ?? ""
+        presentPanel(ConsolePanelRequest(title: "Clear \(name)'s shaders?",
+                                         subtitle: "Frees \(size). The game rebuilds them as you play, which can stutter at first.",
+                                         actions: actions))
     }
 
     // MARK: Graphics
@@ -660,21 +844,29 @@ struct ConsoleSettingsView: View {
         rows.append(contentsOf: resolutionRows(options))
 
         rows.append(.header("graphics.filtering.header", "Filtering"))
-        rows.append(.slider("graphics.anisotropy", "Max Anisotropic Filtering", symbol: "square.stack.3d.down.right",
-                            value: config.maxAnisotropy, in: -1...16, step: 0.1, padStep: 1,
-                            format: { value in ConsoleSettingsView.anisotropyText(value) },
-                            detail: "Adjust the internal anisotropic filtering. Higher values improve texture quality at angles. Auto lets the game decide."))
+        rows.append(anisotropyRow())
 
         rows.append(contentsOf: scalingRows(options, present: present))
         rows.append(contentsOf: displayRows(options, present: present))
 
         rows.append(.header("graphics.aspect.header", "Aspect Ratio"))
-        let ratioOptions: [(value: AspectRatio, label: String)] = AspectRatio.allCases.map { (value: $0, label: $0.displayName) }
-        rows.append(.choice("graphics.aspect", "Aspect Ratio", symbol: "aspectratio",
-                            selection: config.aspectRatio, options: ratioOptions,
-                            detail: "The shape of the game picture. Stretched fills the screen.",
-                            present: present))
+        rows.append(aspectRow(present: present))
         return rows
+    }
+
+    private func anisotropyRow() -> ConsoleRow {
+        .slider("graphics.anisotropy", "Max Anisotropic Filtering", symbol: "square.stack.3d.down.right",
+                value: config.maxAnisotropy, in: -1...16, step: 0.1, padStep: 1,
+                format: { value in ConsoleSettingsView.anisotropyText(value) },
+                detail: "Adjust the internal anisotropic filtering. Higher values improve texture quality at angles. Auto lets the game decide.")
+    }
+
+    private func aspectRow(present: @escaping (ConsolePanelRequest) -> Void) -> ConsoleRow {
+        let ratioOptions: [(value: AspectRatio, label: String)] = AspectRatio.allCases.map { (value: $0, label: $0.displayName) }
+        return .choice("graphics.aspect", "Aspect Ratio", symbol: "aspectratio",
+                       selection: config.aspectRatio, options: ratioOptions,
+                       detail: "The shape of the game picture. Stretched fills the screen.",
+                       present: present)
     }
 
     private func resolutionRows(_ options: Options) -> [ConsoleRow] {
@@ -700,6 +892,7 @@ struct ConsoleSettingsView: View {
                                 detail: detail))
         }
 
+        guard isGlobal else { return rows }
         rows.append(.toggle("graphics.resolution.custom", "Allow Any Resolution Scale", symbol: "slider.horizontal.3",
                             isOn: native.allowCustomResValue.projectedValue,
                             detail: "Unlocks a wider resolution scale range (0.05x to 8x) in finer steps."))
@@ -758,7 +951,7 @@ struct ConsoleSettingsView: View {
                                     format: { value in ConsoleSettingsView.metalFxScaleText(value) },
                                     detail: "1.0x bypasses upscaling; the far right (Host) scales straight to the display."))
             }
-            if options.upscalePreset != .native {
+            if options.upscalePreset != .native && isGlobal {
                 rows.append(metalFxBackendRow())
             }
         }
@@ -766,10 +959,6 @@ struct ConsoleSettingsView: View {
     }
 
     private func metalFxBackendRow() -> ConsoleRow {
-        guard isGlobal else {
-            return .info("graphics.metalfx.backend", "MetalFX Backend", value: "Global setting", symbol: "cpu",
-                         detail: "MetalFX backend is set in global Graphics settings.")
-        }
         if ConsoleSettingsView.supportsMetal4 {
             return .toggle("graphics.metalfx.metal4", "Use Metal 4 for MetalFX (Test)", symbol: "cpu",
                            isOn: $preferMetal4,
@@ -784,10 +973,23 @@ struct ConsoleSettingsView: View {
         rows.append(.toggle("graphics.shadercache", "Shader Cache", symbol: "memorychip",
                             isOn: config.disableShaderCache.reversed,
                             detail: "Shader Cache saves shaders to a file and preloads them on game launch. Leave OFF if unsure."))
-        rows.append(.toggle("graphics.recompression", "Texture Recompression", symbol: "arrow.down.and.line.horizontal.and.arrow.up",
-                            isOn: config.enableTextureRecompression,
-                            detail: "Re-compresses textures that your GPU can't use directly (such as BC textures on devices without BC support) instead of storing them uncompressed. Uses much less memory at a small cost in quality and texture loading time. Leave ON if unsure."))
+        rows.append(recompressionRow())
+        rows.append(contentsOf: vSyncRows(options, present: present))
+        rows.append(dockedRow())
+        rows.append(macroRow())
+        rows.append(asyncShaderRow())
+        rows.append(memoryBudgetRow())
+        return rows
+    }
 
+    private func recompressionRow() -> ConsoleRow {
+        .toggle("graphics.recompression", "Texture Recompression", symbol: "arrow.down.and.line.horizontal.and.arrow.up",
+                isOn: config.enableTextureRecompression,
+                detail: "Re-compresses textures that your GPU can't use directly (such as BC textures on devices without BC support) instead of storing them uncompressed. Uses much less memory at a small cost in quality and texture loading time. Leave ON if unsure.")
+    }
+
+    private func vSyncRows(_ options: Options, present: @escaping (ConsolePanelRequest) -> Void) -> [ConsoleRow] {
+        var rows: [ConsoleRow] = []
         // Same side effect as the original picker: Unbounded also sets disableVSync.
         let vSync = Binding<VSyncMode>(
             get: { config.wrappedValue.vSyncMode },
@@ -823,21 +1025,31 @@ struct ConsoleSettingsView: View {
                                 detail: "The framerate Custom VSync aims for."))
         }
 
-        rows.append(.toggle("graphics.docked", "Docked Mode", symbol: "dock.rectangle",
-                            isOn: config.disableDockedMode.reversed,
-                            detail: "Docked mode emulates the console connected to a TV, improving graphics. Disabling emulates handheld mode. Leave OFF if unsure."))
-        rows.append(.toggle("graphics.macrohle", "Macro HLE", symbol: "gearshape",
-                            isOn: config.disableMacroHLE.reversed,
-                            detail: "High-level emulation of GPU Macro code. Improves performance but may cause graphical glitches. Leave OFF if unsure."))
-        rows.append(.toggle("graphics.asyncshaders", "Async Shader Compilation (EXPERIMENTAL)", symbol: "bolt.horizontal.circle",
-                            isOn: config.enableAsyncShaderCompilation,
-                            detail: "Compiles Vulkan shader pipelines in the background to reduce stalls. Newly seen effects may appear after compilation finishes. May break graphics or cause crashes in some games."))
-        rows.append(.toggle("graphics.memorybudget", "Host Memory Budget Tracking", symbol: "memorychip",
-                            isOn: config.enableHostMemoryBudgetTracking,
-                            detail: isGlobal
-                                ? "Sizes the texture and buffer caches from how much memory this app may actually use, and shrinks them when the system asks for memory back. Turn OFF if a game renders a blank or white screen, or loses geometry after a few seconds."
-                                : "Sizes the texture and buffer caches from how much memory this app may actually use, and shrinks them when the system asks for memory back. Turn OFF if this game renders a blank or white screen, or loses geometry after a few seconds."))
         return rows
+    }
+
+    private func dockedRow() -> ConsoleRow {
+        .toggle("graphics.docked", "Docked Mode", symbol: "dock.rectangle",
+                isOn: config.disableDockedMode.reversed,
+                detail: "Docked mode emulates the console connected to a TV, improving graphics. Disabling emulates handheld mode. Leave OFF if unsure.")
+    }
+
+    private func macroRow() -> ConsoleRow {
+        .toggle("graphics.macrohle", "Macro HLE", symbol: "gearshape",
+                isOn: config.disableMacroHLE.reversed,
+                detail: "High-level emulation of GPU Macro code. Improves performance but may cause graphical glitches. Leave OFF if unsure.")
+    }
+
+    private func asyncShaderRow() -> ConsoleRow {
+        .toggle("graphics.asyncshaders", "Async Shader Compilation (EXPERIMENTAL)", symbol: "bolt.horizontal.circle",
+                isOn: config.enableAsyncShaderCompilation,
+                detail: "Compiles Vulkan shader pipelines in the background to reduce stalls. Newly seen effects may appear after compilation finishes. May break graphics or cause crashes in some games.")
+    }
+
+    private func memoryBudgetRow() -> ConsoleRow {
+        .toggle("graphics.memorybudget", "Host Memory Budget Tracking", symbol: "memorychip",
+                isOn: config.enableHostMemoryBudgetTracking,
+                detail: "Sizes the texture and buffer caches from how much memory this app may actually use, and shrinks them when the system asks for memory back. Turn OFF if \(isGlobal ? "a" : "this") game renders a blank or white screen, or loses geometry after a few seconds.")
     }
 
     // MARK: Performance overlay
@@ -985,17 +1197,8 @@ struct ConsoleSettingsView: View {
     // MARK: Interface
 
     private func interfaceRows() -> [ConsoleRow] {
-        var rows: [ConsoleRow] = [.header("interface.header", "Interface")]
-
-        guard isGlobal else {
-            rows.append(.toggle("interface.disabletouch", "Disable Touch", symbol: "hand.point.up.left.fill",
-                                isOn: native.disableTouch.projectedValue,
-                                detail: "Disables the touch screen (not the virtual controller)."))
-            rows.append(menuButtonRow())
-            return rows
-        }
-
         let present = panelPresenter
+        var rows: [ConsoleRow] = [.header("interface.header", "Interface")]
 
         // The console screens draw their own colours, so the classic themes only decided light or dark here.
         let theme = themeManager.currentTheme
@@ -1089,20 +1292,22 @@ struct ConsoleSettingsView: View {
     private func networkRows() -> [ConsoleRow] {
         var rows: [ConsoleRow] = [.header("network.header", "Network")]
 
-        if isGlobal {
-            let interfaces = availableIPv4NetworkInterfaces()
-            if interfaces.isEmpty {
-                rows.append(.info("network.interface", "Network Interface", value: "None found", symbol: "network",
-                                  detail: "No IPv4 network interface is available right now."))
-            } else {
-                let interfaceOptions: [(value: String, label: String)] = interfaces.map { (value: $0.name, label: $0.displayName) }
-                rows.append(.choice("network.interface", "Network Interface", symbol: "network",
-                                    selection: networkInterfaceBinding(interfaces), options: interfaceOptions,
-                                    detail: "The network used for LAN play.",
-                                    present: panelPresenter))
-            }
+        let interfaces = availableIPv4NetworkInterfaces()
+        if interfaces.isEmpty {
+            rows.append(.info("network.interface", "Network Interface", value: "None found", symbol: "network",
+                              detail: "No IPv4 network interface is available right now."))
+        } else {
+            let interfaceOptions: [(value: String, label: String)] = interfaces.map { (value: $0.name, label: $0.displayName) }
+            rows.append(.choice("network.interface", "Network Interface", symbol: "network",
+                                selection: networkInterfaceBinding(interfaces), options: interfaceOptions,
+                                detail: "The network used for LAN play.",
+                                present: panelPresenter))
         }
+        return rows + lanRows()
+    }
 
+    private func lanRows() -> [ConsoleRow] {
+        var rows: [ConsoleRow] = []
         rows.append(.toggle("network.internet", "Guest Internet Access / LAN Mode", symbol: "wifi.router.fill",
                             isOn: lanToggle(config.enableInternetAccess),
                             detail: "Allows the emulated app to connect to the Internet. LAN mode games can connect across devices on the same network, including real consoles. Does NOT connect to official online services. May cause crashes in some games. Leave OFF if unsure."))
@@ -1162,6 +1367,22 @@ struct ConsoleSettingsView: View {
                             detail: "Deletes the cached shaders of every game. They are rebuilt as you play.") {
             confirmClearShaderCache()
         })
+
+        // Every game with saved shaders, largest first. Homebrew can share a title ID; list it once.
+        var listed = Set<String>()
+        let games = ryujinxController.games
+            .filter { (shaderStorage[$0.titleId]?.bytes ?? 0) > 0 && listed.insert($0.titleId).inserted }
+            .sorted { (shaderStorage[$0.titleId]?.bytes ?? 0) > (shaderStorage[$1.titleId]?.bytes ?? 0) }
+        if !games.isEmpty {
+            rows.append(.header("data.shaders.header", "Shaders by Game"))
+            for game in games {
+                rows.append(.link("data.shaders.\(game.titleId)", game.titleName, symbol: "sparkles",
+                                  value: shaderStorage[game.titleId]?.summary,
+                                  detail: "Select it to clear this game's saved shaders.") {
+                    confirmClearShaders(titleId: game.titleId, name: game.titleName) { ryujinxController.clearShaderCache(game) }
+                })
+            }
+        }
         return rows
     }
 
@@ -1205,6 +1426,7 @@ struct ConsoleSettingsView: View {
             ConsoleAction("Cancel", "xmark") { ConsoleSounds.play(.close) },
             ConsoleAction("Delete", "trash.fill", destructive: true, keepsPanel: true) {
                 ryujinxController.clearShaderCache(nil, withConfirmation: false)
+                shaderRefresh += 1
                 presentPanel(ConsolePanelRequest(title: "Shader Cache Deleted",
                                                  subtitle: "All cached shaders have been deleted.",
                                                  actions: [ConsoleAction("OK", "checkmark") {}]))
@@ -1217,33 +1439,37 @@ struct ConsoleSettingsView: View {
 
     // MARK: System
 
-    private func systemRows() -> [ConsoleRow] {
-        let present = panelPresenter
-        var rows: [ConsoleRow] = [.header("system.language.header", "Language & Region")]
-
+    private func languageRows(present: @escaping (ConsolePanelRequest) -> Void) -> [ConsoleRow] {
         let languageOptions: [(value: SystemLanguage, label: String)] = SystemLanguage.allCases.map { (value: $0, label: $0.displayName) }
-        rows.append(.choice("system.language", "System Language", symbol: "globe",
-                            selection: config.systemLanguage, options: languageOptions,
-                            detail: "The language games are told the system uses.",
-                            present: present))
-
         let regionOptions: [(value: NativeRegionCode, label: String)] = NativeRegionCode.allCases.map { (value: $0, label: $0.displayName) }
-        rows.append(.choice("system.region", "Region", symbol: "map",
-                            selection: config.systemRegion, options: regionOptions,
-                            detail: "The region games are told the system belongs to.",
-                            present: present))
+        return [
+            .header("system.language.header", "Language & Region"),
+            .choice("system.language", "System Language", symbol: "globe",
+                    selection: config.systemLanguage, options: languageOptions,
+                    detail: "The language games are told the system uses.",
+                    present: present),
+            .choice("system.region", "Region", symbol: "map",
+                    selection: config.systemRegion, options: regionOptions,
+                    detail: "The region games are told the system belongs to.",
+                    present: present),
+        ]
+    }
 
-        rows.append(.header("system.cpu.header", "CPU Configuration"))
+    private func memoryManagerRow(present: @escaping (ConsolePanelRequest) -> Void) -> ConsoleRow {
         let memoryOptions: [(value: MemoryManagerMode, label: String)] = ConsoleSettingsView.memoryManagerModes.map {
             (value: $0.0, label: $0.1)
         }
-        rows.append(.choice("system.memorymanager", "Memory Manager Mode", symbol: "cpu",
-                            selection: config.memoryManagerMode, options: memoryOptions,
-                            detail: "How guest memory is mapped. Host modes are fast; Software is slow but safest.",
-                            present: present))
+        return .choice("system.memorymanager", "Memory Manager Mode", symbol: "cpu",
+                       selection: config.memoryManagerMode, options: memoryOptions,
+                       detail: "How guest memory is mapped. Host modes are fast; Software is slow but safest.",
+                       present: present)
+    }
 
-        guard isGlobal else { return rows }
-
+    private func systemRows() -> [ConsoleRow] {
+        let present = panelPresenter
+        var rows = languageRows(present: present)
+        rows.append(.header("system.cpu.header", "CPU Configuration"))
+        rows.append(memoryManagerRow(present: present))
         rows.append(.toggle("system.threadpriority", GameThreadPriority.title, symbol: "gauge.with.dots.needle.67percent",
                             isOn: $prioritizeGameThreads,
                             detail: GameThreadPriority.detail))
@@ -1295,47 +1521,40 @@ struct ConsoleSettingsView: View {
         rows.append(.toggle("advanced.ignorejit", "Ignore JIT Popup", symbol: "cpu",
                             isOn: native.ignoreJIT.projectedValue,
                             detail: "Ignores the JIT popup and tries to load the game regardless."))
-        if isGlobal {
-            rows.append(.button("advanced.setup", "Show Setup Screen", symbol: "sparkles",
-                                detail: "Shows the first-launch setup again.") {
-                hasSetupFinished = false
-            })
-        }
+        rows.append(.button("advanced.setup", "Show Setup Screen", symbol: "sparkles",
+                            detail: "Shows the first-launch setup again.") {
+            hasSetupFinished = false
+        })
 
         rows.append(contentsOf: memoryRows())
 
-        if isGlobal {
-            rows.append(.header("advanced.systeminfo.header", "System Info"))
-            rows.append(.link("advanced.memorytester", "Memory Limit Tester", symbol: "gauge.with.dots.needle.bottom.50percent",
-                              detail: "Tests the memory limit of your device by allocating RAM until the app crashes; opening it again afterwards shows the result.") {
-                openSheet(.memoryTest)
-            })
-        } else {
-            rows.append(.header("advanced.systeminfo.header", "System Info"))
-            rows.append(contentsOf: systemInfoRows(prefix: "advanced"))
-            rows.append(memoriamRow(id: "advanced.memoriam"))
-        }
+        rows.append(.header("advanced.systeminfo.header", "System Info"))
+        rows.append(.link("advanced.memorytester", "Memory Limit Tester", symbol: "gauge.with.dots.needle.bottom.50percent",
+                          detail: "Tests the memory limit of your device by allocating RAM until the app crashes; opening it again afterwards shows the result.") {
+            openSheet(.memoryTest)
+        })
         return rows
     }
 
-    private func memoryRows() -> [ConsoleRow] {
-        let totalMemory = ProcessInfo.processInfo.physicalMemory
+    private func expandRAMRow() -> ConsoleRow {
         // Kept as in the originals (a byte count compared with 5723), so behaviour does not change.
-        let lowMemory = totalMemory < 5723
-        var expandDetail = "Uses an alternative memory mode with 8 GiB DRAM to mimic a development unit. Only useful for high-res texture packs or 4K mods. Does NOT improve performance. Leave OFF if unsure."
+        let lowMemory = ProcessInfo.processInfo.physicalMemory < 5723
+        var detail = "Uses an alternative memory mode with 8 GiB DRAM to mimic a development unit. Only useful for high-res texture packs or 4K mods. Does NOT improve performance. Leave OFF if unsure."
         if lowMemory {
-            expandDetail += " Expand Guest RAM requires at least 6 GB of physical memory."
+            detail += " Expand Guest RAM requires at least 6 GB of physical memory."
         }
+        return .toggle("advanced.expandram", "Expand Guest RAM", symbol: "memorychip.fill",
+                       isOn: config.expandRAM, detail: detail, enabled: !lowMemory)
+    }
 
-        var rows: [ConsoleRow] = [.header("advanced.memory.header", "Memory")]
-        rows.append(.toggle("advanced.expandram", "Expand Guest RAM", symbol: "memorychip.fill",
-                            isOn: config.expandRAM, detail: expandDetail, enabled: !lowMemory))
-        rows.append(.toggle("advanced.missingservices", "Ignore Missing Services", symbol: "waveform.path",
-                            isOn: config.ignoreMissingServices,
-                            detail: "Ignores unimplemented system services. May help bypass crashes on certain games. Leave OFF if unsure."))
+    private func missingServicesRow() -> ConsoleRow {
+        .toggle("advanced.missingservices", "Ignore Missing Services", symbol: "waveform.path",
+                isOn: config.ignoreMissingServices,
+                detail: "Ignores unimplemented system services. May help bypass crashes on certain games. Leave OFF if unsure.")
+    }
 
-        guard isGlobal else { return rows }
-
+    private func memoryRows() -> [ConsoleRow] {
+        var rows: [ConsoleRow] = [.header("advanced.memory.header", "Memory"), expandRAMRow(), missingServicesRow()]
         let donorSupported = RamDonor.isSupported
         let missingHelper = donorSupported ? "" : " Donate Guest RAM needs the memory helper, which is missing from however you sideloaded this."
         rows.append(.toggle("advanced.donateram", "Donate Guest RAM", symbol: "externaldrive.connected.to.line.below",
@@ -1365,10 +1584,6 @@ struct ConsoleSettingsView: View {
                               value: "\(Int(bounds.width))\u{00D7}\(Int(bounds.height))", symbol: "rectangle.dashed"))
         }
         return rows
-    }
-
-    private func memoriamRow(id: String) -> ConsoleRow {
-        .info(id, "In memoriam of 'Lily'", value: "\u{2661}", symbol: "heart")
     }
 
     // MARK: About (global only)
@@ -1405,7 +1620,6 @@ struct ConsoleSettingsView: View {
                           detail: "https://www.printables.com/model/31474-nintendo-switch-cartridge by @link270_69760 is licensed under Creative Commons Attribution (https://creativecommons.org/licenses/by/4.0/)."))
         rows.append(.info("about.credits.socket", "3D Cartridge Inspiration", value: "@depmots", symbol: "sparkles",
                           detail: "Socket by @depmots (https://depmots.com/socket) was the inspiration for the 3D cartridge look."))
-        rows.append(memoriamRow(id: "about.memoriam"))
         return rows
     }
 
@@ -1453,26 +1667,10 @@ struct ConsoleSettingsView: View {
         return []
     }
 
-    // MARK: Manage (game only)
-
-    private func manageRows() -> [ConsoleRow] {
-        guard let game else { return [] }
-        var rows: [ConsoleRow] = [.header("manage.header", "This Game")]
-        rows.append(.info("manage.title", "Game", value: game.titleName, symbol: "gamecontroller"))
-        rows.append(.info("manage.titleid", "Title ID", value: game.titleId, symbol: "number"))
-        let saved = ryujinxController.hasPerGameConfig(game.titleId)
-        rows.append(.info("manage.status", "Custom Settings", value: saved ? "Saved" : "None", symbol: "doc.badge.gearshape"))
-        rows.append(.button("manage.remove", "Remove Game Settings", symbol: "trash", destructive: true,
-                            detail: "Deletes this game's custom settings so it uses the global settings again.", enabled: saved) {
-            confirmRemoveGameSettings(game)
-        })
-        return rows
-    }
-
     private func confirmRemoveGameSettings(_ game: GameInfo) {
         let actions: [ConsoleAction] = [
             ConsoleAction("Cancel", "xmark") { ConsoleSounds.play(.close) },
-            ConsoleAction("Remove Game Settings", "trash.fill", destructive: true) {
+            ConsoleAction("Use Normal Settings", "arrow.counterclockwise", destructive: true) {
                 // Same as PerGameSettingsView's Remove button.
                 if ryujinxController.removePerGameConfig(game.titleId) {
                     native.reset()
@@ -1483,8 +1681,8 @@ struct ConsoleSettingsView: View {
                 }
             },
         ]
-        presentPanel(ConsolePanelRequest(title: "Remove Game Settings?",
-                                         subtitle: "\(game.titleName) will use the global settings again. This cannot be undone.",
+        presentPanel(ConsolePanelRequest(title: "Use Normal Settings?",
+                                         subtitle: "Everything you changed for \(game.titleName) only is removed. This cannot be undone.",
                                          actions: actions))
     }
 

@@ -52,6 +52,7 @@ jobs:
           xcrun swiftc ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Core/ModSwitches.swift \
             ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Common/Intents/GameNameMatch.swift \
             ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Core/SpeedReport.swift \
+            ios/MeloIntegration/overlay/src/MeloNX/MeloNX/Core/ShaderStorage.swift \
             ios/MeloIntegration/ModAndShortcutChecks.swift -o ios/build/ModAndShortcutChecks
           ios/build/ModAndShortcutChecks
       - name: Check iOS CPU memory-table regression

@@ -79,5 +79,6 @@ InputRoutingChecks.Run();
 ThreadPriorityChecks.Run();
 ModSwitchChecks.Run();
 SpeedReportChecks.Run(); // After ModSwitchChecks, which sets the data folder.
+PartitionBoundaryChecks.Run();
 
 sealed class TestStartupFailure : Exception { }

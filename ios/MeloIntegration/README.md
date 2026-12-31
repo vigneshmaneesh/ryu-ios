@@ -54,6 +54,12 @@ read when a game starts) stops all of the timing. `speed-report-sample.json` kee
 the app's idea of the file the same. Waits are timed with `SpeedReport.Start`/`Stop`;
 time only waits that a frame depends on.
 
+A game's own settings (`GameOptions.swift`) are only those that make sense for one game. The
+file in `config/` stores the whole set plus the names of the changed ones; everything else,
+including options added later, follows the normal settings. To offer another option per game, add it to
+`GameOptions.fields`, to `gameOptionNames` and a section in `ConsoleSettingsView.swift`, and
+to the classic `PerGameSettings.swift`.
+
 Builds do not download from the upstream hosts. Each Ryubing version has a branch
 in this repository, `upstream-pins-<version>`, that holds the source trees
 (parents: MeloNX, Ryubing, and their automatic merge). Trees are checked by hash.
