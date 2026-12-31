@@ -56,7 +56,7 @@ extension View {
         }
     }
 
-    /// Read only B in a settings sheet. Never install button handlers over
+    /// Read only the back button in a settings sheet. Never install button handlers over
     /// the mapping editor's capture handlers, or listen during a remap.
     func consoleSheetBack(_ close: @escaping @MainActor () -> Void) -> some View {
         background {
@@ -112,6 +112,7 @@ private final class ConsolePadReader: ObservableObject {
     let frames = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
     private var states: [ObjectIdentifier: ConsolePadState] = [:]
     private var layer: Int?
+    private var confirmsWithB: Bool?
     private let standard = ControllerMapping.standard()
 
     func suspend() {
@@ -126,6 +127,12 @@ private final class ConsolePadReader: ObservableObject {
             layer = current
             MainViewController.reclaimControllerInput()
         }
+        // The button that changed the setting is still down: it must be released before it means something else.
+        let confirmsWithB = ConsoleMenuButtons.confirmsWithB
+        if self.confirmsWithB != confirmsWithB {
+            states.removeAll(keepingCapacity: true)
+            self.confirmsWithB = confirmsWithB
+        }
         let pads = GCController.controllers()
         if states.count > pads.count {
             states = states.filter { id, _ in pads.contains { ObjectIdentifier($0) == id } }
@@ -138,7 +145,8 @@ private final class ConsolePadReader: ObservableObject {
             let dpad = pad.extendedGamepad?.dpad ?? profile.dpads[GCInputDirectionPad]
             let elements = profile.buttons
             var pressed: UInt16 = 0
-            for (button, command) in ConsoleMenuButtons.bindings {
+            for (button, _) in ConsoleMenuButtons.bindings {
+                guard let command = ConsoleMenuButtons.event(for: button, confirmsWithB: confirmsWithB) else { continue }
                 let input = ConsoleMenuButtons.input(for: button, in: mapping)
                 let element: GCControllerButtonInput?
                 switch input {

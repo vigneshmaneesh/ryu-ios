@@ -129,6 +129,7 @@ struct ConsoleSettingsView: View {
     @AppStorage("consoleAppearance") private var appearance = ""
     @AppStorage(ConsoleScreenSpace.key) private var screenPercent = ConsoleScreenSpace.full
     @AppStorage("consoleHomeSounds") private var menuSounds = true
+    @AppStorage(ConsoleMenuButtons.confirmKey) private var confirmsWithB = true
     @AppStorage(ConsoleSounds.volumeKey) private var menuVolume = ConsoleSounds.defaultVolume
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -385,7 +386,7 @@ struct ConsoleSettingsView: View {
             Button {
                 closeSheet()
             } label: {
-                ConsoleHint(symbol: "b.circle.fill", text: "Close", size: 15)
+                ConsoleHint(.cancel, text: "Close", size: 15)
             }
             .buttonStyle(.plain)
             .foregroundStyle(palette.ink)
@@ -1036,6 +1037,9 @@ struct ConsoleSettingsView: View {
         rows.append(.toggle("interface.consolehome", "Console Home", symbol: "square.grid.3x1.below.line.grid.1x2",
                             isOn: native.consoleHome(true).projectedValue,
                             detail: "Shows your games as a console-style home screen: a row of game tiles with a button dock below. Turn off for the classic Library and Settings tabs."))
+        rows.append(.toggle("interface.confirmbutton", ConsoleMenuButtons.confirmTitle, symbol: "b.circle.fill",
+                            isOn: $confirmsWithB,
+                            detail: ConsoleMenuButtons.confirmDetail))
         rows.append(.toggle("interface.homesounds", "Menu Sounds", symbol: "speaker.wave.2.fill",
                             isOn: $menuSounds,
                             detail: "Plays menu sounds and follows the silent switch."))

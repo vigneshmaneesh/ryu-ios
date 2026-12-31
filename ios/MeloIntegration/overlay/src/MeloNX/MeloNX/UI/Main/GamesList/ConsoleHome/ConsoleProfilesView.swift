@@ -340,7 +340,7 @@ struct ConsoleProfilesView: View {
             Button {
                 retryLoad()
             } label: {
-                ConsoleHint(symbol: "a.circle.fill", text: "Retry", size: 15)
+                ConsoleHint(.confirm, text: "Retry", size: 15)
                     .foregroundStyle(palette.ink)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)

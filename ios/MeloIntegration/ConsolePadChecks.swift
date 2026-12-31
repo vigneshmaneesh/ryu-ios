@@ -1,3 +1,5 @@
+import Foundation
+
 // Minimal stand-ins for the iOS package types when running the menu rules on macOS.
 enum VirtualControllerButton: Hashable {
     case A, B, start, back, dPadUp, dPadDown, dPadLeft, dPadRight, leftShoulder, rightShoulder
@@ -13,8 +15,21 @@ struct ControllerMapping {
 @main
 struct ConsolePadChecks {
     static func main() {
-        let events = Dictionary(uniqueKeysWithValues: ConsoleMenuButtons.bindings)
-        precondition(events[.A] == .confirm && events[.B] == .cancel)
+        for (withB, confirm, cancel) in [(true, VirtualControllerButton.B, VirtualControllerButton.A), (false, .A, .B)] {
+            func event(_ button: VirtualControllerButton) -> MenuNavigation? {
+                ConsoleMenuButtons.event(for: button, confirmsWithB: withB)
+            }
+            precondition(event(confirm) == .confirm && event(cancel) == .cancel)
+            precondition(event(.dPadUp) == .up && event(.leftShoulder) == .left && event(.start) == .options)
+            let shown = (ConsoleMenuButtons.symbol(for: .confirm, confirmsWithB: withB), ConsoleMenuButtons.symbol(for: .cancel, confirmsWithB: withB))
+            precondition(shown == (withB ? ("b.circle.fill", "a.circle.fill") : ("a.circle.fill", "b.circle.fill")))
+            precondition(ConsoleMenuButtons.symbol(for: .options, confirmsWithB: withB) == nil)
+        }
+        UserDefaults.standard.removeObject(forKey: ConsoleMenuButtons.confirmKey)
+        precondition(ConsoleMenuButtons.confirmsWithB)
+        UserDefaults.standard.set(false, forKey: ConsoleMenuButtons.confirmKey)
+        precondition(!ConsoleMenuButtons.confirmsWithB)
+        UserDefaults.standard.removeObject(forKey: ConsoleMenuButtons.confirmKey)
         let layouts: [(PhysicalInput, PhysicalInput)] = [(.a, .b), (.b, .a), (.x, .y), (.unbound, .unbound)]
         for (a, b) in layouts {
             let game = ControllerMapping(buttons: [.A: a, .B: b, .dPadLeft: .a, .back: .b, .start: .menu])
@@ -26,7 +41,7 @@ struct ConsolePadChecks {
             precondition(ConsoleMenuButtons.targets(for: .x, in: game).isEmpty)
             precondition(game[.A] == a && game[.B] == b)
         }
-        print("PASS menu A confirms and B cancels with default, swapped, reassigned and unbound gameplay buttons")
+        print("PASS menu confirm and back follow the setting, whatever the game uses: default, swapped, reassigned and unbound gameplay buttons")
 
         var input = ConsolePadState()
         func step(_ button: MenuNavigation? = nil, x: Float = 0, y: Float = 0,

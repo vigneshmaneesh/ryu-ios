@@ -312,7 +312,7 @@ struct ConsoleStartupView: View {
             guard Ryujinx.openUser(userId: account.id) else {
                 ConsoleSounds.play(.error)
                 withAnimation(.easeOut(duration: 0.15)) {
-                    errorMessage = "Could not switch to \(account.name). Try again, or press B to keep the current user."
+                    errorMessage = "Could not switch to \(account.name). Try again, or choose Skip to keep the current user."
                 }
                 return
             }

@@ -219,7 +219,9 @@ def apply_console_home(swift):
         .rightShoulder: .right,
         .A: .confirm,
         .B: .cancel,
-    ]''', '    private static let buttonEvents = Dictionary(uniqueKeysWithValues: ConsoleMenuButtons.bindings)')
+    ]''', '')
+    edit(menu + 'MenuNavigator.swift', 'Self.buttonEvents[button]',
+         'ConsoleMenuButtons.event(for: button, confirmsWithB: ConsoleMenuButtons.confirmsWithB)')
     # Only change menu handlers. Emulation and the binding editor retain the saved layout.
     menu_inputs = '''    private func installMenuHandlers(_ mapping: ControllerMapping) {
         for input in PhysicalInput.allCases where input != .unbound {
@@ -235,6 +237,10 @@ def apply_console_home(swift):
          '''                NativeToggleRow("Console Home", icon: "square.grid.3x1.below.line.grid.1x2",
                                 isOn: nativeSettingsManager.consoleHome(true).projectedValue,
                                 info: "Shows your games as a console-style home screen: a row of game tiles with a button dock below. Turn off for the classic Library and Settings tabs.")
+                NativeToggleRow(ConsoleMenuButtons.confirmTitle, icon: "b.circle.fill",
+                                isOn: Binding(get: { ConsoleMenuButtons.confirmsWithB },
+                                              set: { UserDefaults.standard.set($0, forKey: ConsoleMenuButtons.confirmKey) }),
+                                info: ConsoleMenuButtons.confirmDetail)
                 NativeToggleRow("Menu Sounds", icon: "speaker.wave.2.fill",
                                 isOn: Binding(get: { UserDefaults.standard.object(forKey: "consoleHomeSounds") as? Bool ?? true },
                                               set: { UserDefaults.standard.set($0, forKey: "consoleHomeSounds") }),
@@ -953,13 +959,13 @@ def prepare(offline=False):
                       speed_report='causes of slow frames, saved per game and shown in Game Info',
                       mod_switches='Mod Manager on/off choices are written to the engine mods.json at every launch',
                       launch_game_shortcut='matches the game name instead of comparing it with title IDs',
-                      menu_buttons='A confirms and B goes back in console and classic menus, independently of gameplay remaps',
+                      menu_buttons='B confirms and A goes back (or the reverse, by setting) in console and classic menus, independently of gameplay remaps',
                       console_jit='console JIT launch page with provider-aware hints, manual retry and back',
                       console_audio='20 original PCM menu effects rendered at packaging, independent menu volume',
                       console_appearance='window and SwiftUI appearance follow Automatic, Light or Dark, including pause menu',
                       console_home_layout='dock of Add Game, Controllers page, LocalDevVPN via a Shortcuts shortcut (solid while its tunnel is up), JIT (solid while active), System, Settings and Reload, controller-selectable profile picture, balanced top and bottom margins, Appearance in place of Theme, About shows Ryu version and engine sources',
                       ryu_version=RYU_APP_VERSION, ryubing_version=RYU_VERSION, ryubing_backports=RYU_BACKPORTS,
-                      console_audit_fixes='firmware avatars cannot crash or leak; battery HUD toggle; anisotropy Auto reachable; VoiceOver slider steps; B closes add-on managers; neutral controller and firmware wording',
+                      console_audit_fixes='firmware avatars cannot crash or leak; battery HUD toggle; anisotropy Auto reachable; VoiceOver slider steps; the back button closes add-on managers; neutral controller and firmware wording',
                       mip_chain_downscale='sub-native rendering keeps mipmapped texture storage and its views at native size',
                       guest_ram='stock MeloNX allocation flags; startup rollback and error details',
                       ram_donor='stock MeloNXRamDonor.appex, com.stossy11.MeloNX.RamDonor',

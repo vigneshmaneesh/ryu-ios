@@ -214,7 +214,7 @@ struct ConsoleInGameMenu: View {
         let backTitle: String = page == .main ? "Back to Game" : "Back"
         return HStack(spacing: 12 * s) {
             Button { handle(.confirm) } label: {
-                ConsoleHint(symbol: "a.circle.fill", text: "Select", size: 13 * s)
+                ConsoleHint(.confirm, text: "Select", size: 13 * s)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -224,7 +224,7 @@ struct ConsoleInGameMenu: View {
             Button {
                 goBack()
             } label: {
-                ConsoleHint(symbol: "b.circle.fill", text: backTitle, size: 13 * s)
+                ConsoleHint(.cancel, text: backTitle, size: 13 * s)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .frame(minHeight: 44)

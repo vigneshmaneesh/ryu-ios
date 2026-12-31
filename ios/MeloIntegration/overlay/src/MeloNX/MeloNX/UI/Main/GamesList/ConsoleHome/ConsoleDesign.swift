@@ -161,26 +161,27 @@ enum ConsoleUIKit {
 
 // MARK: - Hint bar and title bar
 
-/// One button hint, e.g. "B Back". Tapping it sends the same event the controller button would.
+/// One button hint, e.g. "+ Options". Tapping it sends the same event the controller button would.
 struct ConsoleHintItem: Identifiable {
-    let symbol: String
+    /// Nil for OK and Back, whose button is the player's choice.
+    let symbol: String?
     let title: String
     let event: MenuNavigation
 
-    var id: String { symbol + "|" + title }
+    var id: String { "\(event)|" + title }
 
-    init(symbol: String, title: String, event: MenuNavigation) {
+    init(symbol: String? = nil, title: String, event: MenuNavigation) {
         self.symbol = symbol
         self.title = title
         self.event = event
     }
 
     static func back(_ title: String = "Back") -> ConsoleHintItem {
-        ConsoleHintItem(symbol: "b.circle.fill", title: title, event: .cancel)
+        ConsoleHintItem(title: title, event: .cancel)
     }
 
     static func ok(_ title: String = "OK") -> ConsoleHintItem {
-        ConsoleHintItem(symbol: "a.circle.fill", title: title, event: .confirm)
+        ConsoleHintItem(title: title, event: .confirm)
     }
 
     static func options(_ title: String = "Options") -> ConsoleHintItem {
@@ -192,7 +193,7 @@ struct ConsoleHintItem: Identifiable {
     }
 }
 
-/// A hairline rule with the hints right-aligned, A furthest right (list them B, +, A).
+/// A hairline rule with the hints right-aligned, OK furthest right (list them Back, +, OK).
 struct ConsoleHintBar: View {
     let items: [ConsoleHintItem]
     let palette: ConsolePalette
@@ -210,7 +211,7 @@ struct ConsoleHintBar: View {
                     Button {
                         send(item.event)
                     } label: {
-                        ConsoleHint(symbol: item.symbol, text: item.title, size: size)
+                        ConsoleHint(item.event, symbol: item.symbol, text: item.title, size: size)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .frame(minHeight: 44)

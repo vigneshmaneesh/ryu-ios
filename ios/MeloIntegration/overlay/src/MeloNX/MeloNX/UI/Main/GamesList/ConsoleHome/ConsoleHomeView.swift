@@ -615,7 +615,7 @@ struct ConsoleHomeView<GameMenu: View>: View {
 
             ForEach(homeHints) { hint in
                 Button { navigate(hint.event) } label: {
-                    ConsoleHint(symbol: hint.symbol, text: hint.title, size: metrics.hintFont)
+                    ConsoleHint(hint.event, symbol: hint.symbol, text: hint.title, size: metrics.hintFont)
                         .frame(minHeight: 40)
                         .contentShape(Rectangle())
                 }
@@ -1472,7 +1472,7 @@ private struct ConsoleLibraryView: View {
 }
 
 /// A centred list of actions over a dimmed home screen. Works with touch and with a controller
-/// (up/down to move, A to choose, B to close), unlike system alerts.
+/// (up/down to move, confirm to choose, back to close), unlike system alerts.
 struct ConsolePanelView: View {
     let title: String
     let subtitle: String?
@@ -1611,10 +1611,10 @@ struct ConsolePanelView: View {
 
                 HStack(spacing: 16 * s) {
                     Spacer()
-                    ConsoleHint(symbol: "b.circle.fill", text: "Back", size: 13 * s)
+                    ConsoleHint(.cancel, text: "Back", size: 13 * s)
                         .frame(minHeight: 32 * s)
                         .onTapGesture(perform: dismissPanel)
-                    ConsoleHint(symbol: "a.circle.fill", text: "OK", size: 13 * s)
+                    ConsoleHint(.confirm, text: "OK", size: 13 * s)
                         .frame(minHeight: 32 * s)
                         .onTapGesture { if actions.indices.contains(focus) { choose(actions[focus]) } }
                 }
@@ -1668,13 +1668,23 @@ struct ConsoleAvatar: View {
 }
 
 struct ConsoleHint: View {
-    let symbol: String
-    let text: String
-    let size: CGFloat
+    private let event: MenuNavigation
+    private let symbol: String?
+    private let text: String
+    private let size: CGFloat
+    @AppStorage(ConsoleMenuButtons.confirmKey) private var confirmsWithB = true
+
+    /// `symbol` is for commands other than OK and Back.
+    init(_ event: MenuNavigation, symbol: String? = nil, text: String, size: CGFloat) {
+        self.event = event
+        self.symbol = symbol
+        self.text = text
+        self.size = size
+    }
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol)
+            Image(systemName: symbol ?? ConsoleMenuButtons.symbol(for: event, confirmsWithB: confirmsWithB) ?? "circle.fill")
                 .font(.system(size: size + 3))
             Text(text)
                 .font(.system(size: size, weight: .medium))
